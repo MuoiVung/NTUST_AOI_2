@@ -23,7 +23,7 @@ The team "vibe codes": keep it simple, one program, easy to maintain. No Docker,
 | Operator UI: Run / History / Devices / Settings, AI result panel (detected/stitched F+B) | done |
 | Tests | `.venv\Scripts\python -m pytest` -> **11 passed** |
 | Real AI PC on another machine | **not tested yet** (only from this PC via `\\DESKTOP-TK5JKKE\...`) |
-| git | the app folder is **not a git repo yet** |
+| git | GitHub `MuoiVung/NTUST_AOI_2`, branch `main` (test data, .venv not in git) |
 
 ## 3. Decisions taken (do not re-discuss)
 
@@ -56,7 +56,7 @@ The team "vibe codes": keep it simple, one program, easy to maintain. No Docker,
 5. **Real camera driver** in `src/aoi/devices/camera.py` (class with open/close/ready/capture).
 6. Barcode step from the slide (`{P/N}_barcode/{S/N}_barcode.png`, AI reads S/N) - not built; S/N is scanned/typed.
 7. Network: this PC's Ethernet is 192.168.125.55 = the PLC IP in config.yaml -> change before connecting the real PLC.
-8. Optional: `git init` the app folder; package as one .exe (`run_aoi.py` is the entry).
+8. Optional: package as one .exe (`run_aoi.py` is the entry).
 
 ## 5. How to check quickly
 
