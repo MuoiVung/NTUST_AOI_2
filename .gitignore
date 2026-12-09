@@ -1,0 +1,15 @@
+.venv/
+data/
+data_sim/
+data_sim_old_layout/
+build/
+dist/
+*.spec
+__pycache__/
+*.egg-info/
+.pytest_cache/
+
+# AI PC kit: per-machine files
+ai_pc_kit/.venv/
+ai_pc_kit/server.txt
+ai_pc_kit/ai_work/

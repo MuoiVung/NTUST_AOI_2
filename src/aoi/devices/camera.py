@@ -1,0 +1,102 @@
+"""Cameras.
+
+Every camera implements the same small interface, so the workflow never knows
+whether it talks to a real camera or the simulator. To add the real cameras,
+write one class with open/close/ready/capture and register it in make_camera().
+"""
+
+from __future__ import annotations
+
+import random
+from pathlib import Path
+from typing import Protocol
+
+from PIL import Image, ImageDraw, ImageFilter
+
+from ..config import CameraConfig
+
+
+class CameraError(RuntimeError):
+    pass
+
+
+class Camera(Protocol):
+    id: str
+    side: str
+
+    def open(self) -> None: ...
+    def close(self) -> None: ...
+    def ready(self) -> bool: ...
+    def capture(self, path: Path) -> tuple[int, int]:
+        """Grab one frame, save it to `path` (JPEG/PNG by suffix), return (width, height)."""
+        ...
+
+
+class SimCamera:
+    """Synthetic PCB patches (or crops of images in mock_images/ if present)."""
+
+    def __init__(self, cfg: CameraConfig, mock_dir: Path | None = None, size: tuple[int, int] = (1600, 1200)):
+        self.id = cfg.id
+        self.side = cfg.side
+        self.size = size
+        self.mock_images = sorted(
+            p for p in (mock_dir.iterdir() if mock_dir and mock_dir.is_dir() else [])
+            if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".bmp")
+        )
+        self._open = False
+        self.counter = 0
+
+    def open(self) -> None:
+        self._open = True
+
+    def close(self) -> None:
+        self._open = False
+
+    def ready(self) -> bool:
+        return self._open
+
+    def capture(self, path: Path) -> tuple[int, int]:
+        if not self._open:
+            raise CameraError(f"{self.id} not open")
+        self.counter += 1
+        rng = random.Random(f"{self.id}-{path.name}")
+        if self.mock_images:
+            img = self._crop_mock(rng)
+        else:
+            img = self._synthetic(rng)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        img.save(path, quality=90)
+        return img.size
+
+    def _crop_mock(self, rng: random.Random) -> Image.Image:
+        src = Image.open(rng.choice(self.mock_images)).convert("RGB")
+        w, h = src.size
+        cw, ch = max(1, int(w * 0.6)), max(1, int(h * 0.6))
+        x, y = rng.randint(0, w - cw), rng.randint(0, h - ch)
+        return src.crop((x, y, x + cw, y + ch)).resize(self.size)
+
+    def _synthetic(self, rng: random.Random) -> Image.Image:
+        w, h = self.size
+        img = Image.new("RGB", (w, h), (24, 92, 52))
+        d = ImageDraw.Draw(img)
+        for _ in range(60):  # traces
+            x, y = rng.randint(0, w), rng.randint(0, h)
+            d.line([(x, y), (x + rng.randint(-400, 400), y)], fill=(40, 130, 70), width=6)
+            d.line([(x, y), (x, y + rng.randint(-300, 300))], fill=(40, 130, 70), width=6)
+        for _ in range(25):  # components
+            cw, ch = rng.randint(40, 220), rng.randint(30, 160)
+            x, y = rng.randint(0, w - cw), rng.randint(0, h - ch)
+            d.rectangle([x, y, x + cw, y + ch], fill=(20, 20, 22), outline=(170, 170, 170), width=3)
+        for _ in range(40):  # pads
+            x, y = rng.randint(0, w - 20), rng.randint(0, h - 20)
+            d.rectangle([x, y, x + 18, y + 12], fill=(200, 170, 90))
+        return img.filter(ImageFilter.SMOOTH)
+
+
+def make_camera(cfg: CameraConfig, mock_dir: Path | None = None) -> Camera:
+    if cfg.type == "sim":
+        return SimCamera(cfg, mock_dir)
+    raise CameraError(
+        f"Camera type {cfg.type!r} for {cfg.id} is not implemented yet. "
+        "Add a class with open/close/ready/capture in devices/camera.py."
+    )
