@@ -10,7 +10,8 @@ data_dir: ./data
 # Where camera images + AI results go (one folder per board: {P/N}_{S/N}).
 # This folder is shared to the AI PC (see ai.shared_images_root). Empty = <data_dir>/images.
 # Used in simulation too, so the AI PC can be tested with simulated boards.
-images_dir: C:\Users\OMNI-3125HTT-ADN\Desktop\AIPC_IPC_Testing\aoi_images
+# %USERPROFILE% = C:\Users\<user> of the PC the app runs on (works after cloning to another PC).
+images_dir: '%USERPROFILE%\Desktop\AIPC_IPC_Testing\aoi_images'
 
 ui:
   title: NTUST AOI

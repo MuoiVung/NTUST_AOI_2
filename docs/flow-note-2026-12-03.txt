@@ -1,0 +1,26 @@
+PC as main
+
+Scan SN by Scanner
+PC create folder
+Get PN(size of  PCB) from Shopfloor
+PLC calculate capture point from PCB size
+PLC move camera to each capture point and send capture command to PC
+PC send capture command to camera and send done command to PLC
+PLC move to the next capture point
+PLC move to home position
+PLC send capture done command
+AI Detection, show result. write back result to database
+
+
+1. PCB input 
+2. Recognize SN by camera?
+PC create folder
+Get PN(size of  PCB) from Shopfloor
+PLC send command to camera
+PLC send done command
+AI Detection, show result. write back result to database
+
+
+
+QA
+1. PC send the PCB's size(length, width) to PLC. PLC will calculate the run point 

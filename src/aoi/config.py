@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -103,7 +104,7 @@ def load_config(path: str | Path | None, sim: bool = False) -> AppConfig:
     data_dir = Path(raw.get("data_dir", "./data"))
     cfg.data_dir = data_dir if data_dir.is_absolute() else (base / data_dir).resolve()
     if raw.get("images_dir"):
-        images_dir = Path(raw["images_dir"])
+        images_dir = Path(os.path.expandvars(str(raw["images_dir"])))  # %USERPROFILE% etc.
         cfg.images_root = images_dir if images_dir.is_absolute() else (base / images_dir).resolve()
 
     ui = raw.get("ui", {})

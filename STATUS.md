@@ -1,6 +1,21 @@
 # STATUS - read this first when continuing in a new session
 
-Updated: 2026-12-07. Code, layout and contract details: `README.md`, `ai_pc_kit/README.md`, `CLAUDE.md`.
+Updated: 2026-12-09. Code, layout and contract details: `README.md`, `ai_pc_kit/README.md`, `CLAUDE.md`.
+Repo: https://github.com/MuoiVung/NTUST_AOI_2 (branch `main`). Background: `docs/` (pipeline diagram,
+flow note of 2026-12-03). The user answers/wants answers in **Vietnamese**.
+
+## 0. Continue on another PC (after `git clone`)
+
+1. Python 3.10+ (tested 3.11) on PATH, then `setup.bat` (creates `.venv`; it is not in git).
+2. `.venv\Scripts\python -m pytest` -> all must pass.
+3. `AOI-simulation.bat` (or `.venv\Scripts\python -m aoi --sim --browser`): simulated PLC, cameras, shopfloor, AI.
+   Images go to `%USERPROFILE%\Desktop\AIPC_IPC_Testing\aoi_images` (`images_dir` in config.yaml, created
+   if missing). To test a real AI PC from that PC: share `%USERPROFILE%\Desktop\AIPC_IPC_Testing` as
+   `AIPC_IPC_Testing` (read/write for the AI PC's account), then follow `ai_pc_kit/README.md`.
+4. Not in git (stays on the first AOI PC `DESKTOP-TK5JKKE`): simulation DBs `data_sim*`, the test boards in
+   `AIPC_IPC_Testing\aoi_images`, the AI team's datasets `AIPC_IPC_Testing\data`, the old repo `NTUST_AOI`,
+   the hardware-team slides `NTUST_AOI_20261016與硬體團隊溝通.pptx` (naming `{P/N}_{S/N}_F|B` came from it).
+   Nothing in the code needs them; simulation makes its own boards.
 
 ## 1. Goal
 
@@ -22,7 +37,7 @@ The team "vibe codes": keep it simple, one program, easy to maintain. No Docker,
 | AI PC kit `ai_pc_kit/` (worker, setup/run .bat, README) | done; `detect()` is a stub (`--fake` = random defects) |
 | Operator UI: Run / History / Devices / Settings, AI result panel (detected/stitched F+B) | done |
 | Tests | `.venv\Scripts\python -m pytest` -> **11 passed** |
-| Real AI PC on another machine | **not tested yet** (only from this PC via `\\DESKTOP-TK5JKKE\...`) |
+| Real AI PC on another machine | **not tested yet** (only from the AOI PC itself via `\\DESKTOP-TK5JKKE\...`) |
 | git | GitHub `MuoiVung/NTUST_AOI_2`, branch `main` (test data, .venv not in git) |
 
 ## 3. Decisions taken (do not re-discuss)
@@ -32,7 +47,7 @@ The team "vibe codes": keep it simple, one program, easy to maintain. No Docker,
 - One board = one job, sent only after PLC ALL DONE + image count OK.
 - Images live in a shared folder, AI reads them by path:
   ```
-  \\DESKTOP-TK5JKKE\AIPC_IPC_Testing\aoi_images\          (local: C:\Users\OMNI-3125HTT-ADN\Desktop\AIPC_IPC_Testing\aoi_images)
+  \\<AOI-PC>\AIPC_IPC_Testing\aoi_images\          (local: %USERPROFILE%\Desktop\AIPC_IPC_Testing\aoi_images)
       {P/N}_{S/N}\
           {P/N}_{S/N}_F\{S/N}_r1c1.png ...     row/col start at 1 (AI team's data does this)
           {P/N}_{S/N}_B\...
@@ -61,7 +76,7 @@ The team "vibe codes": keep it simple, one program, easy to maintain. No Docker,
 ## 5. How to check quickly
 
 ```
-cd C:\Users\OMNI-3125HTT-ADN\Desktop\AOI_V12\aoi_app
+cd <repo folder>
 .venv\Scripts\python -m pytest
 .venv\Scripts\python -m aoi --sim --browser          # built-in fake AI, open http://127.0.0.1:8080, S/N C26602074
 .venv\Scripts\python -m aoi --sim --no-sim-ai --browser
@@ -75,4 +90,4 @@ Simulated S/Ns: `C26602074`, `SN24_TEST`, `BOARD_A_V2`, any 9-digit number (e.g.
 - The old repo `..\NTUST_AOI` has uncommitted changes of the user (branch feat/ui-loading-and-fixes): do not touch.
 - When editing files with backslashes from Bash heredocs, escapes get mangled (`\a` -> bell). Use the Edit/Write
   tools or a script file.
-- Diagram of the pipeline for the team: `..\AOI_pipeline.png` / `.svg`.
+- Diagram of the pipeline for the team: `docs/AOI_pipeline.png` / `.svg`.
