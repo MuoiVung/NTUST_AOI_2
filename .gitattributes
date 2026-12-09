@@ -1,0 +1,5 @@
+# Images and slides are already compressed: store them as-is (fast push).
+*.png binary -delta
+*.jpg binary -delta
+*.jpeg binary -delta
+*.pptx binary -delta

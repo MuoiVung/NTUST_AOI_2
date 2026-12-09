@@ -12,9 +12,11 @@ flow note of 2026-12-03). The user answers/wants answers in **Vietnamese**.
    Images go to `%USERPROFILE%\Desktop\AIPC_IPC_Testing\aoi_images` (`images_dir` in config.yaml, created
    if missing). To test a real AI PC from that PC: share `%USERPROFILE%\Desktop\AIPC_IPC_Testing` as
    `AIPC_IPC_Testing` (read/write for the AI PC's account), then follow `ai_pc_kit/README.md`.
-4. Not in git (stays on the first AOI PC `DESKTOP-TK5JKKE`): simulation DBs `data_sim*`, the test boards in
-   `AIPC_IPC_Testing\aoi_images`, the AI team's datasets `AIPC_IPC_Testing\data`, the old repo `NTUST_AOI`,
-   the hardware-team slides `NTUST_AOI_20261016與硬體團隊溝通.pptx` (naming `{P/N}_{S/N}_F|B` came from it).
+4. In git for reference: `docs/NTUST_AOI_20261016與硬體團隊溝通.pptx` (hardware-team slides; naming
+   `{P/N}_{S/N}_F|B` came from it).
+   Not in git (stay on the first AOI PC `DESKTOP-TK5JKKE`): simulation DBs `data_sim*` (rebuilt by running),
+   the test boards in `AIPC_IPC_Testing\aoi_images` (simulation makes new ones),
+   the AI team's datasets `AIPC_IPC_Testing\data` (theirs), the old repo `NTUST_AOI` (own git repo).
    Nothing in the code needs them; simulation makes its own boards.
 
 ## 1. Goal
