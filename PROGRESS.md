@@ -1,0 +1,154 @@
+# Progress – what is done so far
+
+**English** · [Tiếng Việt](PROGRESS.vi.md) · Updated **2026-12-11**
+
+This file is for someone new to the project. It answers three questions:
+
+- what works today,
+- what has been tested on the real machine,
+- what is still missing.
+
+For how the code works, read [README.md](README.md). For the detailed working notes used by
+developers (gotchas, exact open items), read [STATUS.md](STATUS.md).
+
+---
+
+## 1. Summary in 30 seconds
+
+- ✅ **The app works end to end in simulation** (no hardware needed).
+- ✅ **A full board was inspected on the real machine on 2026-12-11** with the real PLC and both real cameras:
+  9 points, 18 images, handshake OK.
+- ✅ The AI part works with a **fake AI** (Mock AI PC). There is no real AI model yet.
+- ⏳ Still missing:
+  - the real AI model and the final AI result format (AI team),
+  - testing with an AI PC on another machine,
+  - a few PLC signals (PLC team),
+  - better camera settings (lighting).
+
+---
+
+## 2. Status by part
+
+Legend: ✅ done and tested · 🟡 done, needs more testing or tuning · ⏳ not done yet
+
+| Part | Status | Notes |
+|---|---|---|
+| App skeleton: one program, NiceGUI window + browser, SQLite | ✅ | `python -m aoi`, no Docker or server |
+| Simulation of everything (PLC, cameras, shopfloor, AI PC) | ✅ | `AOI-simulation.bat` / `--sim` |
+| Operator UI: Run / History / Devices / Settings | ✅ | Run tab redesigned 2026-12-11 (see 3.6) |
+| Shopfloor lookup by S/N + Manual mode | 🟡 | works with the simulated shopfloor; **real shopfloor not tested**; P/N field to confirm |
+| Image folder layout agreed with the AI team | ✅ | `{P/N}_{S/N}\{P/N}_{S/N}_F\{S/N}_r1c1.png` |
+| Real PLC (FX5U, SLMP) | ✅ | full board done 2026-12-11; register map follows the PLC team's Excel |
+| PLC heartbeat (M1500) + link status (D1800) | ✅ | own thread every 0.5 s, shown in Devices |
+| Real IDS cameras (TOP + BOTTOM) | ✅ | parallel capture ~1.4 s per point; PNG 4504×4504 |
+| Camera settings file loaded at every start | ✅ | `camera_settings/*.cset` |
+| Camera image quality (exposure, gain, white balance) | 🟡 | exposure 170–344 ms and gain 8–9 are too high; white balance auto on BOTTOM → tune the lighting |
+| AI PC job API + kit for the AI PC (`ai_pc_kit/`) | ✅ | tested from the AOI PC itself over the Windows share |
+| Built-in Mock AI PC (switch in the header) | ✅ | fake results, about 12 s per board |
+| Real AI model | ⏳ | `detect()` in `ai_pc_kit/ai_worker.py` is a stub (AI team) |
+| AI PC on a different machine | ⏳ | steps ready in `ai_pc_kit/README.md` |
+| Final AI result files / `result.json` format | ⏳ | current 5 file names are provisional (AI team decides) |
+| Automated tests | ✅ | `pytest`: 19 tests, all pass, all in simulation |
+| Copy images to NAS/server, DB changes for production | ⏳ | only discussed (`docs/thao_luan/02`, `03`) |
+| Package as one .exe | ⏳ | optional |
+
+---
+
+## 3. Timeline – what was done
+
+### 3.1 Up to 2026-12-03 – requirements
+
+- Agreed the flow with the hardware team (`docs/flow-note-2026-12-03.txt`, slides in `docs/`):
+  1. The PC is the master.
+  2. Scan the S/N, then get the PCB size from the shopfloor.
+  3. The PLC computes the capture points and asks the PC to capture at each one.
+  4. The AI checks the board afterwards.
+
+### 3.2 2026-12-09 – first version (simulation)
+
+- Replaced the old, complex repo (`NTUST_AOI`: Docker, PostgreSQL) with **one simple program**.
+- Built the whole pipeline as one state machine (`core/workflow.py`), with:
+  - the SLMP PLC client,
+  - simulated PLC, cameras, shopfloor and AI PC,
+  - the SQLite database,
+  - the operator UI,
+  - the AI PC job API ("pull": the AI PC asks for work).
+- Agreed the image folder layout with the AI team. Built `ai_pc_kit/` for the AI PC.
+- Pushed to GitHub (`MuoiVung/NTUST_AOI_2`). Wrote STATUS.md so other PCs and people can continue.
+
+### 3.3 2026-12-11 – discussion notes
+
+- `docs/thao_luan/` (Vietnamese) holds three discussion notes:
+  1. PLC + camera integration,
+  2. DB changes before production,
+  3. image storage on NAS/server.
+
+### 3.4 2026-12-11 – real cameras
+
+- New camera module `devices/ids_camera.py` for the 2 IDS U3-399xCP-C cameras:
+  - finds each camera by its serial number,
+  - captures with a software trigger,
+  - saves PNG files in the agreed layout.
+  It is easy to replace: any class with `open / close / ready / capture` works.
+- Camera test tool `python -m aoi.camtest`, so the cameras can be tested without the PLC or the UI.
+- On exit the camera is set back to free-run, so IDS peak Cockpit shows an image again.
+- **Camera settings files** `camera_settings/TOP.cset` and `BOTTOM.cset` hold the settings read from the
+  cameras. They are loaded at every camera open, and settings made in Cockpit are no longer lost on power-off.
+  Update them with `python -m aoi.camtest --save-settings`.
+
+### 3.5 2026-12-11 – real PLC, first full board
+
+- Read the PLC team's register Excel and their ladder program (GX Works3). **The Excel is the reference**,
+  because the ladder is still in development.
+- New `ExcelPlcLink` for the real handshake:
+  - START pulse on M10,
+  - capture request M1000, capture done M1005,
+  - point number D922, total points D920,
+  - row/col computed from the zig-zag path.
+- Heartbeat M1500 moved to its own thread, so it keeps running while the cameras capture. D1800 (link OK or
+  timeout) is shown in the Devices tab.
+- **Result: one full board on the real machine.** 9 points, 18 real images, every point confirmed with
+  M1000/M1005.
+
+### 3.6 2026-12-11 – improvements after the real test
+
+- **Parallel capture:** both cameras shoot at the same time (≈1.4 s per point instead of ≈3 s).
+  Order at each point: shoot → files saved → DB written → only then M1005 to the PLC.
+- **Mock AI PC switch:** a fake AI PC built into the app, for when no AI PC is connected. Made faster:
+  ≈12 s per board instead of ≈75 s.
+- **Abort fixed:** Abort now also cancels a board that is waiting for the AI. Before, it stayed on
+  "AI checking".
+- **Run tab redesigned:**
+  - board input on one horizontal line at the top,
+  - status line below it,
+  - two fixed-height, scrollable columns F and B,
+  - every image tile 180×180 px.
+- AI result images (stitched/detected) are not shown in the UI for now (decision of 2026-12-11).
+- Documentation: README in English and Vietnamese, plus this progress file.
+
+---
+
+## 4. Not done yet – who does what
+
+| Item | Owner | Where in the code |
+|---|---|---|
+| Real AI model, final result file names, `result.json` format | AI team | `ai_pc_kit/ai_worker.py`, `storage.py` `RESULT_FILES`, `api.py` |
+| Test with an AI PC on another machine on the network | AOI + AI team | `ai_pc_kit/README.md` |
+| Add START bit, ALL DONE, row/col to the register Excel; finish the ladder | PLC team | `config.yaml`, `ExcelPlcLink` |
+| Better lighting, then fixed exposure / gain / white balance | hardware + AOI | `camera_settings/`, README 5.5 |
+| Confirm which shopfloor field holds the P/N; test the real shopfloor | AOI + IT | `integrations/shopfloor.py` |
+| DB changes before production, copy images to NAS/server | AOI | `docs/thao_luan/02`, `03` |
+| Read the S/N with a camera (barcode), package as .exe | later / optional | – |
+
+Important limits to know:
+
+- The **Abort** button does not stop the PLC motion. Use the HMI or E-stop.
+- The PLC accepts **only one** connection. While the app runs, no other tool can connect to it.
+- Only **one program** can use a camera at a time: close IDS peak Cockpit before starting the app.
+
+---
+
+## 5. Keep this file up to date
+
+When a piece of work is finished, add one line to section 3 and update the tables in sections 2 and 4.
+Update **both** `PROGRESS.md` and `PROGRESS.vi.md`, and also [STATUS.md](STATUS.md).

@@ -16,6 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# real IDS cameras (IDS peak 2.19 installed on the PC): pip install -e .[ids]
+ids = ["ids_peak==2.0.0", "ids_peak_icv==1.7.0", "ids_peak_common==2.1.0", "ids_peak_ipl==1.18.0.1", "numpy>=1.26"]
 
 [project.scripts]
 aoi = "aoi.__main__:main"

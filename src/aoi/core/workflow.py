@@ -1,6 +1,9 @@
 """The inspection pipeline as ONE state machine, running in ONE worker thread.
 
-All PLC traffic happens in this thread (SLMP must be strictly sequential).
+All PLC traffic happens in this thread, except the heartbeat (own thread, see
+_heartbeat_loop); the SLMP bus serialises requests with a lock. At each point the
+cameras shoot in parallel (one helper thread per camera); this thread waits for
+all of them, writes the DB and only then raises capture done.
 The UI never calls the PLC: it sends commands (start/abort/reset) through a
 queue and reads `snapshot()` - a copy of the state - on a timer.
 
@@ -20,6 +23,7 @@ Pipeline (see docs/pipeline.png):
 from __future__ import annotations
 
 import queue
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 from collections import deque
@@ -134,6 +138,11 @@ class Workflow:
         self.next_connect_at = 0.0
         self.connect_attempts = 0
         self.last_heartbeat = 0.0
+        self._hb_thread: Optional[threading.Thread] = None
+        # Cameras shoot in parallel (each camera is a separate device); started only by this workflow.
+        self._shooter = ThreadPoolExecutor(max_workers=max(1, len(cameras)), thread_name_prefix="camera")
+        self._hb_error: Optional[Exception] = None  # set by the heartbeat thread, raised by the worker
+        self.plc_link_status: Optional[int] = None  # D1800 as last read: 1 OK, 2 timeout (UI only)
         self.events: deque[str] = deque(maxlen=200)
 
     # ------------------------------------------------------------------ API
@@ -143,11 +152,16 @@ class Workflow:
             self._event(f"{aborted} unfinished run(s) from last session marked ABORTED", "WARN")
         self._thread = threading.Thread(target=self._loop, name="workflow", daemon=True)
         self._thread.start()
+        self._hb_thread = threading.Thread(target=self._heartbeat_loop, name="plc-heartbeat", daemon=True)
+        self._hb_thread.start()
 
     def shutdown(self) -> None:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=5)
+        if self._hb_thread:
+            self._hb_thread.join(timeout=2)
+        self._shooter.shutdown(wait=True, cancel_futures=True)
         self.plc.close()
         for cam in self.cameras:
             try:
@@ -253,20 +267,32 @@ class Workflow:
             try:
                 self._handle_commands()
                 self._tick()
-                self._heartbeat()
+                err, self._hb_error = self._hb_error, None
+                if err is not None and self.plc.connected:
+                    raise PlcError(f"heartbeat failed: {err}")
             except PlcError as exc:
                 self._fail(f"PLC communication lost: {exc}", connection_lost=True)
             except Exception as exc:  # never let the worker thread die
                 self._fail(f"Unexpected error: {exc!r}")
             time.sleep(0.02)
 
-    def _heartbeat(self) -> None:
-        if not self.plc.connected:
-            return
-        now = self.clock()
-        if now - self.last_heartbeat >= self.cfg.plc.heartbeat_interval_sec:
-            self.plc.heartbeat()
-            self.last_heartbeat = now
+    def _heartbeat_loop(self) -> None:
+        """Clear the PLC's heartbeat bit (M1500) every heartbeat_interval_sec, ALL the time.
+
+        Own thread, because the workflow thread can be busy for seconds (2 cameras ~3 s per point,
+        opening cameras, START pulse) and the PLC flags a link timeout after 3 s. The SLMP bus
+        serialises requests with a lock, so this thread and the workflow thread share one socket.
+        An error is handed to the workflow thread, which marks the link lost and reconnects.
+        """
+        interval = self.cfg.plc.heartbeat_interval_sec
+        while not self._stop.wait(interval):
+            if not self.plc.connected:
+                continue
+            try:
+                self.plc_link_status = self.plc.heartbeat()
+                self.last_heartbeat = self.clock()
+            except Exception as exc:
+                self._hb_error = exc
 
     def _handle_commands(self) -> None:
         while True:
@@ -280,6 +306,12 @@ class Workflow:
                     continue
                 self._begin_run(arg)
             elif cmd == "abort":
+                if self.run_id is None:
+                    # capture already finished: Abort stops the wait for the AI result instead
+                    runs = self.store.cancel_waiting_ai_jobs()
+                    if runs:
+                        self._event(f"AI check aborted by operator (run {', '.join(map(str, runs))})", "WARN")
+                    continue
                 if self.run_id is not None:
                     self._event("Run aborted by operator", "WARN")
                     self.store.update_run(self.run_id, status="ABORTED", finished_at=datetime.now())
@@ -409,19 +441,30 @@ class Workflow:
             self._fail(f"No capture request from PLC for {self.cfg.plc.move_timeout_sec:.0f} s")
 
     def _capture_point(self, index: int, row: int, col: int) -> None:
-        """Steps 8-10: both cameras, save + DB, capture done to PLC."""
+        """Steps 8-10: both cameras in parallel -> files saved -> DB -> capture done (M1005) to PLC."""
         with self._lock:
             self.current_point = (row, col)
-        for cam in self.cameras:
+        # 1. all cameras at the same time (one short-lived thread each): trigger, save file, thumbnail
+        def shoot(cam: Camera) -> tuple[str, str, int, int]:
             rel = self.images.image_rel_path(self.run_folder, self.run_base, self.run_sn, cam.side, row, col)
+            w, h = cam.capture(self.images.abs_image(rel))
+            return rel, self.images.make_thumbnail(rel), w, h
+
+        futures = {cam: self._shooter.submit(shoot, cam) for cam in self.cameras}
+        shots = {}
+        for cam, fut in futures.items():
             try:
-                w, h = cam.capture(self.images.abs_image(rel))
-                thumb = self.images.make_thumbnail(rel)
+                shots[cam] = fut.result()
             except Exception as exc:
+                for other in futures.values():
+                    other.cancel()
                 self._fail(f"Camera {cam.id} failed at r{row}c{col}: {exc}")
                 return
+        # 2. every picture is on disk -> write them to the DB
+        for cam, (rel, thumb, w, h) in shots.items():
             self.store.add_image(run_id=self.run_id, side=cam.side, point_index=index, row=row, col=col,
                                  rel_path=rel, thumb_rel_path=thumb, width=w, height=h)
+        # 3. only now tell the PLC it may move on (M1005)
         self.plc.set_capture_done(True)
         self.capture_done_raised = True
         self.last_point_index = index

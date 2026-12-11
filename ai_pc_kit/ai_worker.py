@@ -69,10 +69,12 @@ def list_patches(folder: Path) -> list[tuple[int, int, Path]]:
     return sorted(out)
 
 
-def stitch(patches: list[tuple[int, int, Path]]) -> tuple[Image.Image, dict[str, tuple[int, int]]]:
-    """Paste the patches on a grid (no overlap). Returns the image and each file's top-left corner."""
+def stitch(patches: list[tuple[int, int, Path]], scale: float = 1.0) -> tuple[Image.Image, dict[str, tuple[int, int]]]:
+    """Paste the patches on a grid (no overlap). Returns the image and each file's top-left corner.
+
+    scale < 1 makes a smaller stitched image (the app's built-in mock AI uses 1/8 to stay fast)."""
     with Image.open(patches[0][2]) as first:
-        tw, th = first.size
+        tw, th = max(1, int(first.width * scale)), max(1, int(first.height * scale))
     r0, c0 = min(r for r, _, _ in patches), min(c for _, c, _ in patches)
     rows = max(r for r, _, _ in patches) - r0 + 1
     cols = max(c for _, c, _ in patches) - c0 + 1
@@ -86,7 +88,8 @@ def stitch(patches: list[tuple[int, int, Path]]) -> tuple[Image.Image, dict[str,
     return canvas, offsets
 
 
-def draw_detected(stitched: Image.Image, offsets: dict, defects: list[dict], verdict: str) -> Image.Image:
+def draw_detected(stitched: Image.Image, offsets: dict, defects: list[dict], verdict: str,
+                  scale: float = 1.0) -> Image.Image:
     im = stitched.copy()
     d = ImageDraw.Draw(im)
     line = max(3, im.width // 600)
@@ -96,7 +99,7 @@ def draw_detected(stitched: Image.Image, offsets: dict, defects: list[dict], ver
         font = ImageFont.load_default()
     for df in defects:
         ox, oy = offsets.get(df.get("image", ""), (0, 0))
-        x, y, w, h = df["bbox"]
+        x, y, w, h = (v * scale for v in df["bbox"])  # bbox is in patch pixels
         d.rectangle([ox + x, oy + y, ox + x + w, oy + y + h], outline=(255, 23, 68), width=line)
         d.text((ox + x, max(0, oy + y - 2 * line - 20)), f"{df.get('type', 'defect')} {df.get('score', 0):.2f}",
                fill=(255, 23, 68), font=font)
@@ -116,8 +119,11 @@ def resolve(path: str, server_host: str | None) -> Path:
     return by_ip if by_ip.exists() else p
 
 
-def run_board(job: dict, server_host: str | None = None, fake: bool = False, model_version: str = "dev") -> str:
-    """Steps 2-3 for one job: model on every F/B image, write the 5 result files. Returns OK/NG."""
+def run_board(job: dict, server_host: str | None = None, fake: bool = False, model_version: str = "dev",
+              stitch_scale: float = 1.0) -> str:
+    """Steps 2-3 for one job: model on every F/B image, write the 5 result files. Returns OK/NG.
+
+    stitch_scale: size of the stitched / detected images (1 = full resolution)."""
     out_dir = resolve(job["result_folder"], server_host)
     out_dir.mkdir(parents=True, exist_ok=True)
     names = job["result_files"]
@@ -134,9 +140,9 @@ def run_board(job: dict, server_host: str | None = None, fake: bool = False, mod
             for df in detect(path, fake=fake):
                 defects.append({"image": path.name, **df})
         verdict = "NG" if defects else "OK"
-        stitched, offsets = stitch(patches)
+        stitched, offsets = stitch(patches, stitch_scale)
         stitched.save(out_dir / names[f"{side}_stitched"], compress_level=1)
-        draw_detected(stitched, offsets, defects, verdict).save(out_dir / names[f"{side}_detected"],
+        draw_detected(stitched, offsets, defects, verdict, stitch_scale).save(out_dir / names[f"{side}_detected"],
                                                                  compress_level=1)
         report[side] = {"result": verdict, "images": len(patches), "defects": defects}
     report["result"] = "NG" if "NG" in (report["F"]["result"], report["B"]["result"]) else "OK"

@@ -15,6 +15,7 @@ from __future__ import annotations
 import socket
 import struct
 import threading
+import time
 from dataclasses import dataclass
 from typing import Iterable, Protocol
 
@@ -62,18 +63,22 @@ class SlmpBus:
     def __init__(self, host: str, port: int, timeout_sec: float = 3.0):
         self.host, self.port, self.timeout_sec = host, port, timeout_sec
         self._sock: socket.socket | None = None
+        # One request at a time on the socket: the workflow thread and the heartbeat thread share it.
+        self._lock = threading.RLock()
 
     def connect(self) -> None:
-        self.close()
-        self._sock = socket.create_connection((self.host, self.port), timeout=self.timeout_sec)
-        self._sock.settimeout(self.timeout_sec)
+        with self._lock:
+            self.close()
+            self._sock = socket.create_connection((self.host, self.port), timeout=self.timeout_sec)
+            self._sock.settimeout(self.timeout_sec)
 
     def close(self) -> None:
-        if self._sock is not None:
-            try:
-                self._sock.close()
-            finally:
-                self._sock = None
+        with self._lock:
+            if self._sock is not None:
+                try:
+                    self._sock.close()
+                finally:
+                    self._sock = None
 
     def _recv_exact(self, count: int) -> bytes:
         assert self._sock is not None
@@ -86,6 +91,10 @@ class SlmpBus:
         return bytes(buf)
 
     def _request(self, command: int, subcommand: int, payload: bytes) -> bytes:
+        with self._lock:
+            return self._request_locked(command, subcommand, payload)
+
+    def _request_locked(self, command: int, subcommand: int, payload: bytes) -> bytes:
         if self._sock is None:
             raise PlcError("PLC not connected")
         body = struct.pack("<HHH", 0x0010, command, subcommand) + payload
@@ -238,8 +247,12 @@ class PlcLink:
     def _write_dword(self, address: str, value: int) -> None:
         self.bus.write_words(address, dword_to_words(value))
 
-    def heartbeat(self) -> None:
+    def heartbeat(self) -> int | None:
+        """Clear the heartbeat bit; return the PLC's link status (D1800) if configured."""
         self.bus.write_bits(self.r.heartbeat, [0])
+        if self.r.link_status:
+            return self.bus.read_words(self.r.link_status, 1)[0]
+        return None
 
     def send_job(self, sn_numeric: int, length_mm: float, width_mm: float, fov_x_mm: float, fov_y_mm: float) -> None:
         """Step 5 of the pipeline: PCB size + FOV + S/N, then raise the start bit."""
@@ -271,3 +284,73 @@ class PlcLink:
 
     def get_capture_done(self) -> bool:
         return bool(self.bus.read_bits(self.r.capture_done, 1)[0])
+
+
+class ExcelPlcLink(PlcLink):
+    """Handshake of the real PLC: PLC_Register_Map.xlsx (PLC team) + their ladder of 2026-12-11 16:40.
+
+    One point, as the PLC runs it (SFC step S508):
+      D1000 = 1 for 0.1 s  ->  M1000 ON (capture permission), D922 += 1, D1000 = 2
+      PLC waits for M1005  ->  0.2 s later it moves to the next point, M1000 goes OFF.
+    So "capture now" = M1000 ON; the point number is D922 (already raised).
+    The PLC does NOT clear M1005: the app clears it when M1000 goes OFF (workflow does this),
+    otherwise the next point would not wait.
+
+    Also hidden here so the workflow does not change:
+      - START is a pulse on `start` (M10 in the ladder; not in the Excel yet).
+      - Board size / FOV are set on the HMI (D900 / D908 / D990); written only if plc.write_sizes.
+      - No row / col from the PLC: it walks the grid row by row in a zig-zag along X,
+        `grid_x` (D906) points per row -> serpentine().
+      - No ALL DONE code: done = D1000 back to 0 with D922 == D920 after at least one point.
+    """
+
+    START_PULSE_SEC = 0.3
+
+    def __init__(self, bus: RegisterBus, cfg: PlcConfig):
+        super().__init__(bus, cfg)
+        self.started = False
+        self.seen_point = False
+
+    def send_job(self, sn_numeric: int, length_mm: float, width_mm: float, fov_x_mm: float, fov_y_mm: float) -> None:
+        self.bus.write_bits(self.r.capture_done, [0])
+        self._write_dword(self.r.sn, sn_numeric)
+        if self.cfg.write_sizes:  # 16-bit, whole mm (ladder uses DIV on D900/D908/D990)
+            self.bus.write_words(self.r.pcb_length, [int(round(length_mm))])
+            self.bus.write_words(self.r.pcb_width, [int(round(width_mm))])
+            self.bus.write_words(self.r.fov_x, [int(round(fov_x_mm))])
+        # START pulse: SLMP writes are served at the end of a PLC scan, so the program sees 1 for >= 1 scan
+        self.bus.write_bits(self.r.start, [1])
+        time.sleep(self.START_PULSE_SEC)
+        self.bus.write_bits(self.r.start, [0])
+        self.started = True
+        self.seen_point = False
+
+    def clear_start(self) -> None:
+        self.bus.write_bits(self.r.start, [0])
+        self.started = False
+
+    def read_status(self) -> PlcStatus:
+        status = self.bus.read_words(self.r.status, 1)[0]
+        request = self.bus.read_bits(self.r.capture_request, 1)[0]
+        total = self.bus.read_words(self.r.point_total, 1)[0]
+        done = self.bus.read_words(self.r.done_count, 1)[0]
+        if self.started and request and done > 0:
+            self.seen_point = True
+            grid_x = self.bus.read_words(self.r.grid_x, 1)[0]
+            row, col = serpentine(done, grid_x)
+            return PlcStatus(STATUS_CAPTURE_REQUEST, done, row, col, total)
+        if self.started and self.seen_point and status == STATUS_IDLE and total and done >= total:
+            return PlcStatus(STATUS_ALL_DONE, done, 0, 0, total)
+        # PLC busy (moving / between points): never report 1 here, the workflow waits for M1000
+        return PlcStatus(STATUS_MOVING if status == STATUS_CAPTURE_REQUEST else status, done, 0, 0, total)
+
+
+def serpentine(index: int, per_row: int) -> tuple[int, int]:
+    """1-based point index -> 0-based (row, col) for a zig-zag walk: row 0 left->right, row 1 right->left ..."""
+    per_row = max(1, per_row)
+    row, pos = divmod(max(1, index) - 1, per_row)
+    return row, (pos if row % 2 == 0 else per_row - 1 - pos)
+
+
+def make_plc_link(bus: RegisterBus, cfg: PlcConfig) -> PlcLink:
+    return ExcelPlcLink(bus, cfg) if cfg.protocol == "excel" else PlcLink(bus, cfg)

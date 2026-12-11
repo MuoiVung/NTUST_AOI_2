@@ -4,6 +4,8 @@
     python -m aoi --sim           simulated PLC / cameras / shopfloor / AI PC
     python -m aoi --browser       no desktop window; open http://<pc>:8080 in a browser
     python -m aoi --sim --no-sim-ai   simulated machine, but a real AI PC / laptop does the AI part
+    python -m aoi --sim --real-cameras   simulated PLC / shopfloor / AI, REAL cameras (no PLC needed)
+    python -m aoi.camtest         one test picture per camera, saved in the agreed layout (no PLC, no UI)
 """
 
 from __future__ import annotations
@@ -20,6 +22,8 @@ def main() -> None:
     ap.add_argument("--sim", action="store_true", help="simulate PLC, cameras, shopfloor and AI PC")
     ap.add_argument("--no-sim-ai", action="store_true",
                     help="with --sim: do not start the built-in fake AI PC (use a real AI PC worker)")
+    ap.add_argument("--real-cameras", action="store_true",
+                    help="with --sim: use the real cameras from config.yaml (PLC, shopfloor, AI stay simulated)")
     ap.add_argument("--browser", action="store_true", help="serve the UI to browsers instead of a desktop window")
     args = ap.parse_args()
 
@@ -28,7 +32,7 @@ def main() -> None:
     from .app import build, install
     from .config import load_config
 
-    cfg = load_config(args.config, sim=args.sim)
+    cfg = load_config(args.config, sim=args.sim, real_cameras=args.real_cameras)
     ctx = build(cfg, with_sim_ai=not args.no_sim_ai)
     install(ctx)
 

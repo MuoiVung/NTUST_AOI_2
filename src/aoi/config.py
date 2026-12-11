@@ -34,6 +34,10 @@ class PlcRegisters:
     point_total: str = "D1004"
     capture_done: str = "M1001"
     heartbeat: str = "M1500"
+    capture_request: str = "M1000"  # protocol excel: PLC -> PC, ON = at the point, take the pictures
+    done_count: str = "D922"   # protocol excel: number of the current / last point
+    grid_x: str = "D906"       # protocol excel: points per row (X)
+    link_status: str = ""      # protocol excel: D1800, PLC's view of the link: 1 OK, 2 heartbeat timeout
 
 
 @dataclass
@@ -45,13 +49,30 @@ class PlcConfig:
     registers: PlcRegisters = field(default_factory=PlcRegisters)
     move_timeout_sec: float = 30.0
     start_timeout_sec: float = 15.0
+    protocol: str = "app"      # app (simulator / original design) | excel (real PLC, PLC_Register_Map.xlsx)
+    write_sizes: bool = False  # protocol excel: also write board size / FOV (else set on the HMI)
 
 
 @dataclass
 class CameraConfig:
     id: str
     side: str
-    type: str = "sim"
+    type: str = "sim"         # sim | ids
+    serial: str = ""          # ids: serial number or camera name (DeviceUserID); empty = use `side`
+    user_set: str = ""        # ids: UserSet to load at open (e.g. UserSet0); empty = keep camera settings
+    settings_file: str = ""   # ids: camera settings file (.cset) loaded at every open; empty = none
+    timeout_ms: int = 3000    # ids: max wait for one frame
+
+
+def _camera(c: dict[str, Any], base: Path = Path(".")) -> CameraConfig:
+    settings = str(c.get("settings_file") or "")
+    if settings and not Path(settings).is_absolute():
+        settings = str((base / settings).resolve())  # relative to config.yaml
+    return CameraConfig(
+        id=c["id"], side=c["side"].upper(), type=c.get("type", "sim"),
+        serial=str(c.get("serial") or ""), user_set=str(c.get("user_set") or ""),
+        timeout_ms=int(c.get("timeout_ms", 3000)), settings_file=settings,
+    )
 
 
 @dataclass
@@ -92,7 +113,8 @@ class AppConfig:
         return self.data_dir / "aoi.db"
 
 
-def load_config(path: str | Path | None, sim: bool = False) -> AppConfig:
+def load_config(path: str | Path | None, sim: bool = False, real_cameras: bool = False) -> AppConfig:
+    """sim: simulate PLC / shopfloor / AI, and the cameras too unless real_cameras."""
     raw: dict[str, Any] = {}
     base = Path.cwd()
     if path is not None and Path(path).exists():
@@ -126,13 +148,15 @@ def load_config(path: str | Path | None, sim: bool = False) -> AppConfig:
         registers=regs,
         move_timeout_sec=float(plc.get("move_timeout_sec", cfg.plc.move_timeout_sec)),
         start_timeout_sec=float(plc.get("start_timeout_sec", cfg.plc.start_timeout_sec)),
+        protocol=str(plc.get("protocol", cfg.plc.protocol)),
+        write_sizes=bool(plc.get("write_sizes", cfg.plc.write_sizes)),
     )
 
     cams = raw.get("cameras")
     if isinstance(cams, list) and cams:
-        cfg.cameras = [CameraConfig(c["id"], c["side"].upper(), c.get("type", "sim")) for c in cams]
+        cfg.cameras = [_camera(c, base) for c in cams]
     elif isinstance(cams, dict):  # tolerate {list: [...], thumbnail_px: ...}
-        cfg.cameras = [CameraConfig(c["id"], c["side"].upper(), c.get("type", "sim")) for c in cams.get("list", [])]
+        cfg.cameras = [_camera(c, base) for c in cams.get("list", [])]
     cfg.thumbnail_px = int(raw.get("thumbnail_px", cfg.thumbnail_px))
 
     sf = raw.get("shopfloor", {})
@@ -149,8 +173,12 @@ def load_config(path: str | Path | None, sim: bool = False) -> AppConfig:
     cfg.default_fov_y_mm = float(defaults.get("fov_y_mm", cfg.default_fov_y_mm))
 
     if sim:
-        # Simulation never touches real hardware, and keeps its data apart.
-        for cam in cfg.cameras:
-            cam.type = "sim"
+        # Simulation keeps its data apart; cameras are simulated too unless --real-cameras.
+        # The simulated PLC speaks the app protocol with the default addresses.
+        cfg.plc.protocol = "app"
+        cfg.plc.registers = PlcRegisters()
+        if not real_cameras:
+            for cam in cfg.cameras:
+                cam.type = "sim"
         cfg.data_dir = cfg.data_dir.parent / (cfg.data_dir.name + "_sim")
     return cfg

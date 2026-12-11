@@ -171,6 +171,8 @@ def register_api(app, cfg: AppConfig, store: Store, images: ImageStore, workflow
             raise HTTPException(404, "job not found")
         if job.status == "DONE":
             raise HTTPException(409, "job already finished")
+        if job.status == "CANCELLED":
+            raise HTTPException(409, "job cancelled by the operator")
         run = store.get_run(job.run_id)
         assert run is not None
         presence.touch(job.worker or "ai-pc")

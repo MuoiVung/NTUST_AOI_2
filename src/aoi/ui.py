@@ -48,6 +48,8 @@ def defects_svg(img: Image) -> str:
 
 
 SIDE_LABEL = {"TOP": "F - front", "BOTTOM": "B - back"}
+TILE_PX = 180          # every camera thumbnail is shown at TILE_PX x TILE_PX (images are square, 4504 x 4504)
+IMAGE_AREA = "h-[calc(100vh-330px)] min-h-[360px]"   # fixed-height F / B panels; they scroll inside
 
 
 def open_image_dialog(img: Image) -> None:
@@ -78,7 +80,7 @@ def open_big_image(title: str, url: str) -> None:
     dialog.open()
 
 
-def ai_result_panel(run: Run, images: ImageStore) -> None:
+def ai_result_panel(run: Run, images: ImageStore) -> None:  # unused for now (decided 2026-12-11)
     """The stitched / detected board images the AI PC wrote into {P/N}_{S/N}_RESULT."""
     files = images.result_files_rel(run.folder, images.board_base(run.p_no, run.sn))
     found = {k: rel for k, rel in files.items() if images.abs_image(rel).is_file()}
@@ -104,27 +106,31 @@ def ai_result_panel(run: Run, images: ImageStore) -> None:
                         .bind_visibility_from(view, "value", value=kind)
 
 
-def image_grid(images: list[Image], side: str) -> None:
-    """Camera patches of one side laid out by their row/col on the board (labels 1-based like the files)."""
+def image_grid(images: list[Image], side: str, with_title: bool = True) -> None:
+    """Camera patches of one side laid out by their row/col on the board (labels 1-based like the files).
+
+    Every tile is TILE_PX x TILE_PX; a big board simply makes the grid larger and the panel scrolls."""
     imgs = [i for i in images if i.side == side]
-    ui.label(SIDE_LABEL.get(side, side)).classes("text-sm font-bold text-gray-600")
+    if with_title:
+        ui.label(f"{SIDE_LABEL.get(side, side)}  ({len(imgs)})").classes("text-sm font-bold text-gray-600")
     if not imgs:
         ui.label("no images yet").classes("text-gray-400 text-sm")
         return
     cols = max(i.col for i in imgs) + 1
-    with ui.grid(columns=cols).classes("gap-1 w-full"):
+    tile = f"width:{TILE_PX}px;height:{TILE_PX}px"
+    with ui.element("div").classes("grid gap-1").style(f"grid-template-columns:repeat({cols},{TILE_PX}px)"):
         by_pos = {(i.row, i.col): i for i in imgs}
         for r in range(max(i.row for i in imgs) + 1):
             for c in range(cols):
                 img = by_pos.get((r, c))
                 if img is None:
-                    ui.element("div").classes("bg-gray-100 aspect-[4/3] rounded")
+                    ui.element("div").classes("bg-gray-100 rounded").style(tile)
                     continue
                 border = {"NG": "border-4 border-red-600", "OK": "border-2 border-green-500"}.get(
                     img.result or "", "border border-gray-300")
-                with ui.element("div").classes(f"relative cursor-pointer rounded overflow-hidden {border}") \
-                        .on("click", lambda _e, im=img: open_image_dialog(im)):
-                    ui.image(thumb_url(img)).props("no-transition no-spinner").classes("w-full")
+                with ui.element("div").classes(f"relative cursor-pointer rounded overflow-hidden bg-black {border}") \
+                        .style(tile).on("click", lambda _e, im=img: open_image_dialog(im)):
+                    ui.image(thumb_url(img)).props("no-transition no-spinner fit=contain").classes("w-full h-full")
                     ui.label(f"r{r + 1}c{c + 1}").classes("absolute top-0 left-0 bg-black/60 text-white text-xs px-1")
 
 
@@ -152,6 +158,28 @@ def run_summary(run: Run, ai_status: Optional[str]) -> None:
         ui.label(run.error).classes("text-red-600 text-sm")
 
 
+def run_summary_bar(run: Run, ai_status: Optional[str]) -> None:
+    """Same facts as run_summary, in one horizontal line (Run tab)."""
+    with ui.row().classes("items-center gap-6 no-wrap"):
+        if run.result:
+            ui.label(run.result).classes(
+                f"text-4xl font-black {'text-green-600' if run.result == 'OK' else 'text-red-600'}")
+        elif run.status == "AI_PENDING":
+            ui.spinner(size="md")
+            ui.label("AI checking..." if ai_status == "IN_PROGRESS" else "Waiting for AI PC").classes("text-lg")
+        else:
+            ui.label(run.status).classes("text-xl font-bold text-gray-600")
+        for k, v in (("S/N", run.sn), ("P/N", run.p_no or "-"),
+                     ("PCB", f"{run.pcb_length_mm:g} x {run.pcb_width_mm:g} mm"),
+                     ("Points", str(run.points_total)), ("Status", run.status),
+                     ("Started", run.created_at.strftime("%H:%M:%S"))):
+            with ui.column().classes("gap-0"):
+                ui.label(k).classes("text-xs text-gray-500")
+                ui.label(v).classes("text-sm font-medium")
+        if run.error:
+            ui.label(run.error).classes("text-red-600 text-sm")
+
+
 def register_ui(ctx: Context) -> None:
     wf, store, cfg = ctx.workflow, ctx.store, ctx.cfg
 
@@ -170,6 +198,12 @@ def register_ui(ctx: Context) -> None:
             plc_chip = ui.chip("PLC", icon="settings_input_component").props("dense")
             cam_chip = ui.chip("Cameras", icon="photo_camera").props("dense")
             ai_chip = ui.chip("AI PC", icon="memory").props("dense")
+            # No AI PC on the network yet: let the built-in fake AI PC answer the jobs (random defects).
+            mock_ai = ui.switch("Mock AI PC", value=bool(ctx.sim_ai and ctx.sim_ai.running),
+                                on_change=lambda e: ctx.set_mock_ai(e.value)) \
+                .props("dark dense color=orange").tooltip(
+                    "Fake AI PC inside this app: takes the AI jobs and writes FAKE results "
+                    "(random defects, model 'sim'). Switch off when the real AI PC is connected.")
 
         with ui.tabs().classes("w-full") as tabs:
             tab_run = ui.tab("Run", icon="play_circle")
@@ -184,36 +218,42 @@ def register_ui(ctx: Context) -> None:
 
         with ui.tab_panels(tabs, value=tab_run, animated=False, on_change=on_tab_change).classes("w-full"):
             # ------------------------------------------------------- RUN
-            with ui.tab_panel(tab_run):
-                with ui.row().classes("w-full no-wrap items-start gap-4"):
-                    with ui.column().classes("w-96 shrink-0 gap-3"):
-                        with ui.card().classes("w-full"):
-                            sn_input = ui.input("S/N (scan or type, Enter to start)").props(
-                                "outlined autofocus clearable").classes("w-full text-lg")
-                            manual = ui.switch("Manual mode (no shopfloor)")
-                            m_pn = ui.input("P/N (for the folder name)").props("outlined dense").classes("w-full") \
-                                .bind_visibility_from(manual, "value")
-                            with ui.row().classes("w-full no-wrap").bind_visibility_from(manual, "value"):
-                                m_len = ui.number("Length (mm)", min=1, max=1000, format="%.1f").classes("w-1/2")
-                                m_wid = ui.number("Width (mm)", min=1, max=1000, format="%.1f").classes("w-1/2")
-                            with ui.row().classes("w-full"):
-                                start_btn = ui.button("Start", icon="play_arrow", on_click=lambda: do_start()) \
-                                    .classes("grow")
-                                abort_btn = ui.button("Abort", icon="stop", color="negative",
-                                                      on_click=lambda: wf.request_abort())
-                                reset_btn = ui.button("Reset", icon="restart_alt", color="warning",
-                                                      on_click=lambda: wf.request_reset())
-
-                        with ui.card().classes("w-full"):
-                            state_label = ui.label("").classes("text-lg font-bold")
-                            msg_label = ui.label("").classes("text-sm text-gray-600")
-                            progress = ui.linear_progress(value=0, show_value=False).props("size=14px")
-                            point_label = ui.label("").classes("text-sm")
-                            error_label = ui.label("").classes("text-red-600 text-sm")
-
-                        summary_card = ui.card().classes("w-full")
-
-                    images_col = ui.column().classes("grow gap-2")
+            with ui.tab_panel(tab_run).classes("p-2"):
+                # top: board input, one horizontal line
+                with ui.card().classes("w-full py-2"):
+                    with ui.row().classes("w-full items-center gap-3"):
+                        sn_input = ui.input("S/N (scan or type, Enter to start)").props(
+                            "outlined dense autofocus clearable").classes("w-72 text-lg")
+                        manual = ui.switch("Manual mode")
+                        m_pn = ui.input("P/N").props("outlined dense").classes("w-40") \
+                            .bind_visibility_from(manual, "value")
+                        m_len = ui.number("Length (mm)", min=1, max=1000, format="%.1f").props("outlined dense") \
+                            .classes("w-32").bind_visibility_from(manual, "value")
+                        m_wid = ui.number("Width (mm)", min=1, max=1000, format="%.1f").props("outlined dense") \
+                            .classes("w-32").bind_visibility_from(manual, "value")
+                        ui.space()
+                        start_btn = ui.button("Start", icon="play_arrow", on_click=lambda: do_start()).classes("w-32")
+                        abort_btn = ui.button("Abort", icon="stop", color="negative", on_click=lambda: wf.request_abort())
+                        reset_btn = ui.button("Reset", icon="restart_alt", color="warning",
+                                              on_click=lambda: wf.request_reset())
+                # status + last board, one horizontal line
+                with ui.card().classes("w-full py-2"):
+                    with ui.row().classes("w-full items-center gap-6 no-wrap"):
+                        with ui.column().classes("w-80 shrink-0 gap-0"):
+                            state_label = ui.label("").classes("text-base font-bold")
+                            msg_label = ui.label("").classes("text-xs text-gray-600")
+                            progress = ui.linear_progress(value=0, show_value=False).props("size=10px")
+                            point_label = ui.label("").classes("text-xs")
+                            error_label = ui.label("").classes("text-red-600 text-xs")
+                        ui.separator().props("vertical")
+                        summary_card = ui.row().classes("grow")
+                # bottom: F and B side by side, fixed height, each scrolls on its own
+                with ui.grid(columns=2).classes("w-full gap-2"):
+                    panels = {}
+                    for side in ("TOP", "BOTTOM"):
+                        with ui.card().classes(f"{IMAGE_AREA} p-2 gap-1"):
+                            panels[side] = {"title": ui.label(SIDE_LABEL[side]).classes("text-sm font-bold text-gray-600")}
+                            panels[side]["area"] = ui.scroll_area().classes("w-full grow")
 
                 def do_start() -> None:
                     sn = (sn_input.value or "").strip()
@@ -344,7 +384,7 @@ def register_ui(ctx: Context) -> None:
                     with ui.column().classes("w-80 shrink-0"):
                         run_summary(run, job.status if job else None)
                     with ui.column().classes("grow"):
-                        ai_result_panel(run, ctx.images)
+                        pass  # AI result images (stitched/detected) not shown for now - see ai_result_panel()
                         image_grid(imgs, "TOP")
                         image_grid(imgs, "BOTTOM")
             dialog.open()
@@ -356,6 +396,10 @@ def register_ui(ctx: Context) -> None:
             plc_chip.props(f"color={'positive' if s.plc_connected else 'negative'} text-color=white")
             cam_chip.props(f"color={'positive' if s.cameras_ready else 'negative'} text-color=white")
             ai_chip.props(f"color={'positive' if ctx.presence.online() else 'grey'} text-color=white")
+            mock_on = bool(ctx.sim_ai and ctx.sim_ai.running)
+            if mock_ai.value != mock_on:  # switched in another browser tab
+                mock_ai.set_value(mock_on)
+            ai_chip.text = "AI PC (MOCK)" if mock_on else "AI PC"
 
             state_label.text = s.state_text
             msg_label.text = s.message
@@ -366,11 +410,17 @@ def register_ui(ctx: Context) -> None:
             error_label.text = s.error
             idle = s.state == State.IDLE
             start_btn.set_enabled(idle)
-            abort_btn.set_enabled(s.run_id is not None)
+            queue = store.ai_queue_counts()
+            waiting_ai = queue.get("PENDING", 0) + queue.get("IN_PROGRESS", 0)
+            abort_btn.set_enabled(s.run_id is not None or waiting_ai > 0)  # capture, or waiting for AI
             reset_btn.set_visibility(s.state == State.ERROR)
 
             # devices tab
-            dev_plc.text = f"{'CONNECTED' if s.plc_connected else 'DISCONNECTED'} - {s.state.value}"
+            link = wf.plc_link_status
+            link_txt = {1: "link OK", 2: "LINK TIMEOUT (heartbeat)"}.get(link, f"link {link}") \
+                if (link is not None and s.plc_connected) else ""
+            dev_plc.text = f"{'CONNECTED' if s.plc_connected else 'DISCONNECTED'} - {s.state.value}" \
+                + (f" - D1800: {link_txt}" if link_txt else "")
             dev_cam.text = "ready" if s.cameras_ready else "NOT ready"
             if ctx.presence.last_seen:
                 ago = time.time() - ctx.presence.last_seen
@@ -400,13 +450,15 @@ def register_ui(ctx: Context) -> None:
             view["key"] = key
             summary_card.clear()
             with summary_card:
-                run_summary(run, job.status if job else None)
-            images_col.clear()
-            with images_col:
-                imgs = store.list_images(run_id)
-                ai_result_panel(run, ctx.images)
-                image_grid(imgs, "TOP")
-                image_grid(imgs, "BOTTOM")
+                run_summary_bar(run, job.status if job else None)
+            imgs = store.list_images(run_id)
+            # AI result images (stitched/detected) are not shown for now - see ai_result_panel()
+            for side, panel in panels.items():
+                n = sum(1 for i in imgs if i.side == side)
+                panel["title"].text = f"{SIDE_LABEL[side]}  ({n})"
+                panel["area"].clear()
+                with panel["area"]:
+                    image_grid(imgs, side, with_title=False)
 
         ui.timer(0.3, refresh)
         # keep the S/N box focused for barcode scanners

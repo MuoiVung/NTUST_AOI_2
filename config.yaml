@@ -21,32 +21,44 @@ ui:
   fullscreen: false
 
 plc:
-  host: 192.168.125.55
+  host: 192.168.125.10        # from the PLC project AOI_PLC.gx3 (FX5U built-in Ethernet, SLMP port 5000)
   port: 5000
   timeout_sec: 3.0
   heartbeat_interval_sec: 0.5
-  # Register map (SLMP 3E binary). Marked TBD = to be confirmed with the hardware team.
+  # protocol: excel = the real PLC (docs/PLC_Register_Map.xlsx is the reference; ExcelPlcLink in
+  # devices/plc.py). --sim always uses the simulator's own protocol and addresses.
+  protocol: excel
+  write_sizes: false          # true = app writes board X/Y + FOV; false = operator sets them on the HMI
   registers:
-    sn: D4000                 # PC->PLC  S/N, 32-bit (numeric S/N)
-    pcb_length: D4002         # PC->PLC  32-bit, unit 0.01 mm            (TBD)
-    pcb_width: D4004          # PC->PLC  32-bit, unit 0.01 mm            (TBD)
-    fov_x: D4006              # PC->PLC  32-bit, unit 0.01 mm            (TBD)
-    fov_y: D4008              # PC->PLC  32-bit, unit 0.01 mm            (TBD)
-    start: M1100              # PC->PLC  1 = parameters written, start   (TBD)
-    status: D1000             # PLC->PC  0 idle, 1 capture request, 2 moving, 3 all points done (3 = TBD)
-    point_index: D1001        # PLC->PC  current point index             (TBD)
-    point_row: D1002          # PLC->PC                                  (TBD)
-    point_col: D1003          # PLC->PC                                  (TBD)
-    point_total: D1004        # PLC->PC  total points                    (TBD)
-    capture_done: M1001       # PC->PLC  1 = images saved for this point (TBD)
-    heartbeat: M1500          # PC->PLC  PC writes 0 every heartbeat interval
+    sn: D4000                 # PC->PLC  S/N, 32-bit (numeric S/N; text S/N -> 0)
+    pcb_length: D900          # board X length, mm   (Excel: PC read only - written only if write_sizes)
+    pcb_width: D908           # board Y length, mm   (idem)
+    fov_x: D990               # FOV, mm, one value (ladder); Excel D902/D910 = step computed by the PLC
+    start: M10                # PC->PLC  START pulse (ladder "start button"; NOT in the Excel yet)
+    status: D1000             # PLC->PC  0 not running, 1 capturing (0.1 s), 2 moving
+    capture_request: M1000    # PLC->PC  ON = at the point, waiting for the pictures
+    capture_done: M1005       # PC->PLC  1 = pictures saved; the app clears it when M1000 goes OFF
+    done_count: D922          # PLC->PC  number of the current point (1..total)
+    point_total: D920         # PLC->PC  total points
+    grid_x: D906              # PLC->PC  points per row (zig-zag along X -> r/c in file names)
+    heartbeat: M1500          # PLC sets 1, PC writes 0 every 0.5 s (own thread); not cleared in 3 s -> D1800 = 2
+    link_status: D1800        # PLC->PC  1 link OK, 2 heartbeat timeout (shown in Devices)
   move_timeout_sec: 30        # max wait between two capture requests
   start_timeout_sec: 15       # max wait for the first capture request
 
 cameras:
-  # One entry per camera. type: sim | (real driver to be added)
-  - {id: CAM1, side: TOP, type: sim}
-  - {id: CAM2, side: BOTTOM, type: sim}
+  # One entry per camera. side TOP -> images in {P/N}_{S/N}_F, BOTTOM -> {P/N}_{S/N}_B.
+  # type: sim | ids (IDS U3-399xCP-C, driver src/aoi/devices/ids_camera.py). --sim uses sim
+  # unless --real-cameras is given.
+  # serial: serial number (or the camera name set in IDS peak Cockpit: TOP / BOTTOM).
+  # user_set: settings saved in the camera from Cockpit (UserSet0 / UserSet1); empty = keep current.
+  # Close IDS peak Cockpit before starting the app (one program per camera).
+  # settings_file: camera settings (exposure, gain, white balance ...) loaded at EVERY camera open.
+  #   Make them in IDS peak Cockpit, close Cockpit, then: python -m aoi.camtest --save-settings
+  - {id: CAM1, side: TOP, type: ids, serial: '4110053901', user_set: '', timeout_ms: 3000,
+     settings_file: camera_settings/TOP.cset}
+  - {id: CAM2, side: BOTTOM, type: ids, serial: '4110081259', user_set: '', timeout_ms: 3000,
+     settings_file: camera_settings/BOTTOM.cset}
 
 thumbnail_px: 360         # size of the preview images shown in the UI
 

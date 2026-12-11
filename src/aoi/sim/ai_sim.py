@@ -1,4 +1,4 @@
-"""Simulated AI PC (used by --sim): runs the SAME code as the real AI PC, ai_pc_kit/ai_worker.py,
+"""Simulated AI PC (used by --sim, and by the "Mock AI PC" switch in the UI): runs the SAME code as the real AI PC, ai_pc_kit/ai_worker.py,
 with random defects. Takes jobs over HTTP like the real one, but reads/writes the folders through
 this PC's own path instead of the network share.
 """
@@ -49,7 +49,14 @@ class SimAiWorker:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
+    @property
+    def running(self) -> bool:
+        return not self._stop.is_set() and self._thread is not None and self._thread.is_alive()
+
     def start(self) -> None:
+        self._stop.clear()
+        if self._thread is not None and self._thread.is_alive():
+            return  # stopped a moment ago and still finishing: it simply goes on
         self._thread = threading.Thread(target=self._run, name="sim-ai", daemon=True)
         self._thread.start()
 
@@ -75,7 +82,9 @@ class SimAiWorker:
             return None
         self._stop.wait(self.delay_sec)  # "inference"
         try:
-            self.kit.run_board(to_local(job, self.shared_root, self.images_dir), fake=True, model_version="sim")
+            # small stitched images (1/8): ~1.2 GB of full-size PNG took > 1 min, and the UI does not show them
+            self.kit.run_board(to_local(job, self.shared_root, self.images_dir), fake=True, model_version="sim",
+                               stitch_scale=0.125)
             self.kit.post_json(f"{self.base_url}/api/ai/jobs/{job['job_id']}/done")
         except Exception as exc:  # noqa: BLE001
             self.kit.post_json(f"{self.base_url}/api/ai/jobs/{job['job_id']}/fail", {"message": str(exc)})

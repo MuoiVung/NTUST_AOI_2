@@ -88,7 +88,7 @@ class AiJob(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"), unique=True)
-    # PENDING -> IN_PROGRESS -> DONE ; FAILED
+    # PENDING -> IN_PROGRESS -> DONE ; FAILED ; CANCELLED (operator pressed Abort while waiting for AI)
     status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)
     folder_path: Mapped[str] = mapped_column(String(512))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
@@ -309,10 +309,28 @@ class Store:
                 run.finished_at = datetime.now()
             return run
 
+    def cancel_waiting_ai_jobs(self) -> list[int]:
+        """Abort while a board waits for the AI: cancel its job (PENDING / IN_PROGRESS), run -> ABORTED.
+
+        Returns the run ids. A worker that still answers later gets 409 (api.py)."""
+        with self.session() as s:
+            run_ids = []
+            now = datetime.now()
+            for job in s.scalars(select(AiJob).where(AiJob.status.in_(("PENDING", "IN_PROGRESS")))):
+                job.status = "CANCELLED"
+                job.finished_at = now
+                run = s.get(Run, job.run_id)
+                if run is not None and run.status == "AI_PENDING":
+                    run.status = "ABORTED"
+                    run.error = "AI check aborted by operator"
+                    run.finished_at = now
+                run_ids.append(job.run_id)
+            return run_ids
+
     def fail_ai_job(self, job_id: int, message: str) -> None:
         with self.session() as s:
             job = s.get(AiJob, job_id)
-            if job is None:
+            if job is None or job.status == "CANCELLED":
                 return
             job.status = "FAILED"
             job.finished_at = datetime.now()

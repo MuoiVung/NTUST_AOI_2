@@ -1,8 +1,8 @@
 """Cameras.
 
 Every camera implements the same small interface, so the workflow never knows
-whether it talks to a real camera or the simulator. To add the real cameras,
-write one class with open/close/ready/capture and register it in make_camera().
+whether it talks to a real camera or the simulator. Real IDS cameras: ids_camera.py.
+Another brand: write one class with open/close/ready/capture and register it in make_camera().
 """
 
 from __future__ import annotations
@@ -94,9 +94,10 @@ class SimCamera:
 
 
 def make_camera(cfg: CameraConfig, mock_dir: Path | None = None) -> Camera:
+    """Pick the driver by `type` in config.yaml. A new camera brand = one new file + one line here."""
     if cfg.type == "sim":
         return SimCamera(cfg, mock_dir)
-    raise CameraError(
-        f"Camera type {cfg.type!r} for {cfg.id} is not implemented yet. "
-        "Add a class with open/close/ready/capture in devices/camera.py."
-    )
+    if cfg.type == "ids":
+        from .ids_camera import IdsCamera  # IDS packages are only needed for real cameras
+        return IdsCamera(cfg)
+    raise CameraError(f"Camera type {cfg.type!r} for {cfg.id} is unknown (use sim or ids).")
