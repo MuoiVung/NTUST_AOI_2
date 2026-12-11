@@ -24,7 +24,9 @@ Không dùng Docker, PostgreSQL, Node.js, và không có frontend tách riêng.
 |---|---|
 | Lần đầu trên một máy | double-click `setup.bat` (cần Python 3.10+ trong PATH; tạo thư mục `.venv`) |
 | Dùng camera IDS thật (mỗi máy một lần) | cài IDS peak 2.19, rồi chạy `.venv\Scripts\pip install -e .[ids]` |
-| Chạy máy thật | double-click `AOI.bat` |
+| Chạy máy thật | double-click icon **NTUST AOI** ngoài Desktop (hoặc `AOI.bat`) |
+| Mất icon / người dùng mới | double-click `create-desktop-shortcut.bat` (setup.bat đã tự làm việc này) |
+| Tắt app | đóng cửa sổ: app tự tắt camera, kết nối PLC và Mock AI. Abort **không** dừng chuyển động PLC |
 | Mô phỏng, không cần phần cứng | double-click `AOI-simulation.bat` |
 | Mô phỏng + máy AI/laptop thật | `AOI-simulation-real-AI.bat`, rồi chạy `ai_pc_kit` trên máy AI |
 | Chạy test (toàn bộ chạy ở chế độ mô phỏng) | `.venv\Scripts\python -m pytest` |

@@ -24,7 +24,9 @@ There is no Docker, no PostgreSQL, no Node.js and no separate frontend.
 |---|---|
 | First time on a PC | double-click `setup.bat` (needs Python 3.10+ on PATH; creates `.venv`) |
 | Real IDS cameras (once per PC) | install IDS peak 2.19, then `.venv\Scripts\pip install -e .[ids]` |
-| Real machine | double-click `AOI.bat` |
+| Real machine | double-click the **NTUST AOI** icon on the Desktop (or `AOI.bat`) |
+| Desktop icon missing / new user | double-click `create-desktop-shortcut.bat` (setup.bat already does it) |
+| Close the app | close the window: it stops the cameras, the PLC connection and the mock AI. Abort does **not** stop PLC motion |
 | Simulation, no hardware at all | double-click `AOI-simulation.bat` |
 | Simulation + a real AI PC/laptop | `AOI-simulation-real-AI.bat`, then run `ai_pc_kit` on the AI PC |
 | Tests (all run in simulation) | `.venv\Scripts\python -m pytest` |
