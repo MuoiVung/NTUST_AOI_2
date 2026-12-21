@@ -13,6 +13,7 @@ from nicegui import ui
 
 from .admin import MIN_LENGTH
 from .app import Context
+from .config import CameraConfig
 from .core.workflow import (
     SETTING_AI_TIMEOUT,
     SETTING_FOV_X,
@@ -58,8 +59,8 @@ IMAGE_AREA = "h-[calc(100vh-330px)] min-h-[360px]"   # fixed-height F / B panels
 VIEWS = {"photos": "Camera photos", "binary_overlay": "AI: defects marked", "original": "AI: stitched"}
 
 
-def open_image_dialog(img: Image) -> None:
-    """One camera photo in full size, with its OK / NG."""
+def open_image_dialog(img: Image, rotate: int = 0) -> None:
+    """One camera photo in full size, with its OK / NG. Turned like in the grid; Download gives the original file."""
     with ui.dialog() as dialog, ui.card().classes("w-[90vw] max-w-none"):
         with ui.row().classes("w-full items-center"):
             ui.label(f"{SIDE_LABEL.get(img.side, img.side)}  r{img.row + 1}c{img.col + 1}  -  "
@@ -70,7 +71,9 @@ def open_image_dialog(img: Image) -> None:
             ui.button("Download", icon="download",
                       on_click=lambda: ui.navigate.to(f"/api/images/{img.id}/file", new_tab=True)).props("flat")
             ui.button(icon="close", on_click=dialog.close).props("flat round")
-        ui.image(image_url(img)).props("no-transition").classes("w-full")
+        px = "min(86vw, calc(100vh - 150px))"   # square: a turned picture must not cover the buttons above
+        ui.image(image_url(img)).props("no-transition fit=contain").classes("self-center shrink-0") \
+            .style(f"width:{px};height:{px};transform:rotate({rotate}deg)")
     dialog.open()
 
 
@@ -96,22 +99,34 @@ def mosaic_view(run: Run, images: ImageStore, side: str, kind: str) -> None:
         .on("click", lambda: open_big_image(title, url))
 
 
-def image_grid(images: list[Image], side: str, with_title: bool = True) -> None:
+def grid_cells(images: list[Image], run: Run, flip_rows: bool) -> list[list[tuple[int, int]]]:
+    """(row, col) of every tile as shown on the screen, top row first. The whole grid of the run from the start,
+    so that tiles do not move while the board is photographed."""
+    rows = max([i.row + 1 for i in images] + [run.grid_y or 0])
+    cols = max([i.col + 1 for i in images] + [run.grid_x or 0])
+    order = reversed(range(rows)) if flip_rows else range(rows)
+    return [[(r, c) for c in range(cols)] for r in order]
+
+
+def image_grid(images: list[Image], run: Run, cam: CameraConfig, with_title: bool = True) -> None:
     """Camera patches of one side laid out by their row/col on the board (labels 1-based like the files).
+    cam.view_*: photos are turned, and rows flipped, so that neighbours fit together. Screen only.
 
     Every tile is TILE_PX x TILE_PX; a big board simply makes the grid larger and the panel scrolls."""
+    side = cam.side
     imgs = [i for i in images if i.side == side]
     if with_title:
         ui.label(f"{SIDE_LABEL.get(side, side)}  ({len(imgs)})").classes("text-sm font-bold text-gray-600")
     if not imgs:
         ui.label("no images yet").classes("text-gray-400 text-sm")
         return
-    cols = max(i.col for i in imgs) + 1
+    cells = grid_cells(imgs, run, cam.view_flip_rows)
+    cols = len(cells[0])
     tile = f"width:{TILE_PX}px;height:{TILE_PX}px"
     with ui.element("div").classes("grid gap-1").style(f"grid-template-columns:repeat({cols},{TILE_PX}px)"):
         by_pos = {(i.row, i.col): i for i in imgs}
-        for r in range(max(i.row for i in imgs) + 1):
-            for c in range(cols):
+        for line in cells:
+            for r, c in line:
                 img = by_pos.get((r, c))
                 if img is None:
                     ui.element("div").classes("bg-gray-100 rounded").style(tile)
@@ -119,8 +134,9 @@ def image_grid(images: list[Image], side: str, with_title: bool = True) -> None:
                 border = {"NG": "border-4 border-red-600", "OK": "border-2 border-green-500"}.get(
                     img.result or "", "border border-gray-300")
                 with ui.element("div").classes(f"relative cursor-pointer rounded overflow-hidden bg-black {border}") \
-                        .style(tile).on("click", lambda _e, im=img: open_image_dialog(im)):
-                    ui.image(thumb_url(img)).props("no-transition no-spinner fit=contain").classes("w-full h-full")
+                        .style(tile).on("click", lambda _e, im=img: open_image_dialog(im, cam.view_rotate)):
+                    ui.image(thumb_url(img)).props("no-transition no-spinner fit=contain").classes("w-full h-full") \
+                        .style(f"transform:rotate({cam.view_rotate}deg)")
                     ui.label(f"r{r + 1}c{c + 1}").classes("absolute top-0 left-0 bg-black/60 text-white text-xs px-1")
 
 
@@ -539,6 +555,7 @@ def register_ui(ctx: Context) -> None:
 
         # ------------------------------------------------------ run view
         view = {"run_id": None, "key": None}
+        cams = {side: next((c for c in cfg.cameras if c.side == side), CameraConfig("", side)) for side in SIDE_LABEL}
 
         def open_run_dialog(run_id: int) -> None:
             run = store.get_run(run_id)
@@ -566,8 +583,8 @@ def register_ui(ctx: Context) -> None:
                             ui.label("This board was inspected again: its camera photos were replaced.") \
                                 .classes("text-orange-600 text-sm")
                         else:
-                            image_grid(imgs, "TOP")
-                            image_grid(imgs, "BOTTOM")
+                            for side in ("TOP", "BOTTOM"):
+                                image_grid(imgs, run, cams[side])
             dialog.open()
 
         def refresh() -> None:
@@ -670,7 +687,7 @@ def register_ui(ctx: Context) -> None:
                 panel["area"].clear()
                 with panel["area"]:
                     if kind == "photos":
-                        image_grid(imgs, side, with_title=False)
+                        image_grid(imgs, run, cams[side], with_title=False)
                     else:
                         mosaic_view(run, ctx.images, side, kind)
 

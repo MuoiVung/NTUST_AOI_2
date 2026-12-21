@@ -47,7 +47,7 @@ Legend: ✅ done and tested · 🟡 done, needs more testing or tuning · ⏳ no
 | Real AI model | 🟡 | on the AI PC (AI team) |
 | More tests with the real AI PC | 🟡 | still to try: same S/N again, Stop / closing while running, another P/N |
 | AI result files / `result.json` format | ✅ | from the AI team's sample |
-| Automated tests | ✅ | `pytest`: 52 tests, all pass, all in simulation |
+| Automated tests | ✅ | `pytest`: 53 tests, all pass, all in simulation |
 | Copy images to NAS/server, DB changes for production | ⏳ | only discussed (`docs/thao_luan/02`, `03`) |
 | Package as one .exe | ⏳ | optional |
 

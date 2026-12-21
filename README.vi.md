@@ -211,6 +211,8 @@ Trạng thái của từng bảng:
 - **Lần chạy bị dừng:** chưa có kết quả nên máy AI sẽ cấp lại đúng số đó. Bấm **Stop** hoặc đóng app thì ảnh dở bị xóa vĩnh viễn ngay. Nếu dừng vì lỗi thì ảnh được giữ để tìm nguyên nhân, và chỉ bị xóa khi chạy lại đúng bo đó. Ảnh mà DB không xác nhận là của lần chạy bị dừng thì không bao giờ bị xóa: app từ chối bo và báo "already has photos".
 - **Máy AI mô phỏng:** dùng `mock_aoi_images` và `mock_done`, nằm cạnh hai thư mục trên, cách đặt tên bên trong giống hệt. Máy AI thật không thấy chúng, và có thể xóa bất cứ lúc nào (khi đó History không còn ảnh của các lần chạy này).
 - Chia sẻ cả hai thư mục cho máy AI: `images_dir` (đọc) và `results_dir` (đọc **và ghi**).
+- Trên màn hình, ảnh được xoay 90° theo chiều kim đồng hồ và mặt T đảo thứ tự hàng (`view_rotate`, `view_flip_rows` trong
+  `config.yaml`), vì camera lắp vuông góc với trục X. File ảnh, tên file và ảnh AI PC đọc không thay đổi.
 - Ảnh thu nhỏ cho UI nằm riêng trong `data\thumbs`, nên máy AI chỉ thấy ảnh thật.
 - Trong DB, hàng/cột đếm từ 0. Trong tên file, hàng/cột đếm từ 1.
 

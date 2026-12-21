@@ -40,7 +40,7 @@ The team "vibe codes": keep it simple, one program, easy to maintain. No Docker,
 | AI PC link (`integrations/ai_pc.py`, windows_ipc API) | done 2026-12-21, works with the real AI PC (first boards) |
 | `ai_pc_kit/` | obsolete (old pull design), can be deleted |
 | Operator UI: Run / History / Devices / Settings, AI result panel (detected/stitched F+B) | done |
-| Tests | `.venv\Scripts\python -m pytest` -> **52 passed** |
+| Tests | `.venv\Scripts\python -m pytest` -> **53 passed** |
 | Auto / Manual (`simulation.py`, Settings) | Manual: AI PC, shopfloor, PLC, camera each real or simulated, swapped live (`Workflow._swap_devices`). Used with only the shopfloor simulated, the rest real |
 | Real PLC (protocol `excel`, `ExcelPlcLink`) | **first full board done 2026-12-11**: 9 points, 18 real images, M1000/M1005 handshake, START pulse M10 |
 | Real AI PC | **first 2 boards done 2026-12-21** (real PLC, cameras and AI PC; P/N `board14_01`, 3x2, FOV 55): one NG, one OK, ~7 s from the last photo to the result; second board with scan only |
@@ -90,6 +90,13 @@ The team "vibe codes": keep it simple, one program, easy to maintain. No Docker,
    - `board14_test0629_512` is a real P/N on the AI PC (user, 2026-12-21): which x, y? (`board14_test0629` is 8x4; 125 x 85 mm
      with FOV 55 gives 3x2)
    - real P/N list with x, y (the readme only names board12_test 4x3 and board14_test0629 8x4).
+   - Network: the AI PC needs its OWN cable (AOI PC 192.168.50.1 <-> AI PC 192.168.50.2); PLC on the switch (192.168.125.x).
+     Tried 2026-12-21 with the AI PC on the PLC's 100 Mbps switch: 3 of 3 boards failed "Image count mismatch" (points
+     skipped), a board with the simulated AI PC was fine. Likely cause: the AI PC loads 2 x 61 MB per point, the "clear M1005"
+     reaches the PLC late and the ladder takes the old M1005 for the next point. Ask the PLC team: the ladder resets M1005 itself.
+   - Stitched images of the AI PC look jumbled: the cameras are mounted across the machine's X axis. Measured on 20261221002: turn every
+     photo 90 deg clockwise, T: row 1 at the bottom. The app shows it so (`view_rotate` / `view_flip_rows` in config.yaml);
+     the AI team must do the same in their mosaics. File names, x / y and the zig-zag are right.
 2. **P/N field**: which shopfloor field is the product code (now `P_NO`, `src/aoi/integrations/shopfloor.py`).
 3. **Still to try with the real AI PC**: the same S/N again (`_2`), Stop while running, closing the app while running, another P/N.
    Real errors seen: 409 "Checkpoint requires x=3, y=2" = wrong FOV in Settings (40 gave 4x3, 55 gives 3x2); 503 "Transport

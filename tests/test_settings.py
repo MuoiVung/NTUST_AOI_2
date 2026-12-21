@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from test_excel_plc import REGS
 
 from aoi.admin import MAX_TRIES, Admin
-from aoi.config import PlcConfig
+from aoi.config import PlcConfig, load_config
 from aoi.core.workflow import SETTING_FOV_X, SETTING_FOV_Y, StartRequest, State
+from aoi.db import Image, Run
 from aoi.devices.plc import ExcelPlcLink, MemoryBus
+from aoi.ui import grid_cells
 
 
 def set_fov(rig, mm):
@@ -100,3 +104,14 @@ def test_admin_password(rig):
     assert admin.wait_sec() > 0 and not admin.check("secret1")      # blocked for a moment
     admin.reset()
     assert not admin.is_set()
+
+
+def test_photos_are_shown_like_the_real_board():
+    """Only the order on the screen; checked by eye on a real board (S/N 20261221002)."""
+    cams = {c.side: c for c in load_config(Path(__file__).parents[1] / "config.yaml").cameras}
+    assert {s: (c.view_rotate, c.view_flip_rows) for s, c in cams.items()} == {"TOP": (90, True), "BOTTOM": (90, False)}
+    run, first = Run(grid_x=3, grid_y=2), [Image(side="TOP", row=0, col=0)]
+    row1, row2 = [(0, 0), (0, 1), (0, 2)], [(1, 0), (1, 1), (1, 2)]
+    assert grid_cells(first, run, flip_rows=True) == [row2, row1]      # full grid from the first photo on
+    assert grid_cells(first, run, flip_rows=False) == [row1, row2]
+    assert grid_cells(first, Run(), flip_rows=True) == [[(0, 0)]]      # old runs have no grid stored

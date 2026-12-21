@@ -227,6 +227,8 @@ Status values:
 - **Simulated AI PC:** uses `mock_aoi_images` and `mock_done`, beside the two folders above, with the same names inside. The real
   AI PC never sees them, and they can be deleted at any time (History then has no pictures for those runs).
 - Share both folders to the AI PC: `images_dir` (read) and `results_dir` (read **and write**).
+- On the screen the photos are turned 90° clockwise and the T rows are flipped (`view_rotate`, `view_flip_rows` in
+  `config.yaml`), because the cameras are mounted across the X axis. Files, names and what the AI PC reads do not change.
 - UI thumbnails go to `data\thumbs`, so the AI PC only sees real images.
 - The DB stores 0-based row/col; file names use 1-based row/col.
 

@@ -62,10 +62,12 @@ cameras:
   # Close IDS peak Cockpit before starting the app (one program per camera).
   # settings_file: camera settings (exposure, gain, white balance ...) loaded at EVERY camera open.
   #   Make them in IDS peak Cockpit, close Cockpit, then: python -m aoi.camtest --save-settings
+  # view_rotate / view_flip_rows: how the photos are shown in the app so that neighbours fit together (measured on a
+  #   real board 2026-12-21; check again when a camera is moved). Files, names and the AI PC are not affected.
   - {id: CAM1, side: TOP, type: ids, serial: '4110053901', user_set: '', timeout_ms: 3000,
-     settings_file: camera_settings/TOP.cset}
+     settings_file: camera_settings/TOP.cset, view_rotate: 90, view_flip_rows: true}
   - {id: CAM2, side: BOTTOM, type: ids, serial: '4110081259', user_set: '', timeout_ms: 3000,
-     settings_file: camera_settings/BOTTOM.cset}
+     settings_file: camera_settings/BOTTOM.cset, view_rotate: 90}
 
 min_free_gb: 50           # warning on the screen when the images disk has less free space (~1.1 GB per 9-point board)
 

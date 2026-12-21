@@ -45,7 +45,7 @@ Ký hiệu: ✅ xong và đã thử · 🟡 xong, cần thử hoặc chỉnh th�
 | Model AI thật | 🟡 | nằm trên máy AI (nhóm AI) |
 | Thử thêm với máy AI thật | 🟡 | còn phải thử: chạy lại cùng S/N, Stop / đóng app khi đang chạy, P/N khác |
 | File kết quả AI / định dạng `result.json` | ✅ | theo mẫu của nhóm AI |
-| Test tự động | ✅ | `pytest`: 52 test, qua hết, toàn bộ chạy mô phỏng |
+| Test tự động | ✅ | `pytest`: 53 test, qua hết, toàn bộ chạy mô phỏng |
 | Chép ảnh sang NAS/server, thay đổi DB trước khi chạy sản xuất | ⏳ | mới thảo luận (`docs/thao_luan/02`, `03`) |
 | Đóng gói thành một file .exe | ⏳ | không bắt buộc |
 

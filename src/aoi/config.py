@@ -63,6 +63,9 @@ class CameraConfig:
     user_set: str = ""        # ids: UserSet to load at open (e.g. UserSet0); empty = keep camera settings
     settings_file: str = ""   # ids: camera settings file (.cset) loaded at every open; empty = none
     timeout_ms: int = 3000    # ids: max wait for one frame
+    # On the SCREEN only (how the camera is mounted against the machine's X axis); files are never changed
+    view_rotate: int = 0      # 0 | 90 | 180 | 270 degrees clockwise
+    view_flip_rows: bool = False  # row 1 at the bottom of the grid
 
 
 def _camera(c: dict[str, Any], base: Path = Path(".")) -> CameraConfig:
@@ -73,6 +76,8 @@ def _camera(c: dict[str, Any], base: Path = Path(".")) -> CameraConfig:
         id=c["id"], side=c["side"].upper(), type=c.get("type", "sim"),
         serial=str(c.get("serial") or ""), user_set=str(c.get("user_set") or ""),
         timeout_ms=int(c.get("timeout_ms", 3000)), settings_file=settings,
+        view_rotate=int(c.get("view_rotate", 0)) % 360,
+        view_flip_rows=bool(c.get("view_flip_rows", False)),
     )
 
 
