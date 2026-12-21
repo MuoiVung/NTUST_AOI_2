@@ -12,6 +12,7 @@ The register addresses come from config.yaml (plc.registers).
 
 from __future__ import annotations
 
+import math
 import socket
 import struct
 import threading
@@ -224,6 +225,11 @@ def mm_to_counts(mm: float) -> int:
     return int(round(mm * 100))
 
 
+def grid_for(length_mm: float, width_mm: float, fov_x_mm: float, fov_y_mm: float) -> tuple[int, int]:
+    """(columns, rows) of the capture grid."""
+    return max(1, math.ceil(length_mm / fov_x_mm)), max(1, math.ceil(width_mm / fov_y_mm))
+
+
 class PlcLink:
     """PC side of the PC <-> PLC handshake. Use from ONE thread only."""
 
@@ -264,6 +270,18 @@ class PlcLink:
         self._write_dword(self.r.fov_y, mm_to_counts(fov_y_mm))
         self.bus.write_bits(self.r.start, [1])
 
+    def read_grid(self, length_mm: float, width_mm: float, fov_x_mm: float, fov_y_mm: float) -> tuple[int, int]:
+        """(x = columns, y = rows) per side, known before START."""
+        return grid_for(length_mm, width_mm, fov_x_mm, fov_y_mm)
+
+    def read_fov(self) -> float:
+        """FOV X the PLC works with now, mm."""
+        return words_to_dword(*self.bus.read_words(self.r.fov_x, 2)) / 100
+
+    def write_fov(self, fov_x_mm: float, fov_y_mm: float) -> None:
+        self._write_dword(self.r.fov_x, mm_to_counts(fov_x_mm))
+        self._write_dword(self.r.fov_y, mm_to_counts(fov_y_mm))
+
     def clear_start(self) -> None:
         self.bus.write_bits(self.r.start, [0])
 
@@ -298,7 +316,8 @@ class ExcelPlcLink(PlcLink):
 
     Also hidden here so the workflow does not change:
       - START is a pulse on `start` (M10 in the ladder; not in the Excel yet).
-      - Board size / FOV are set on the HMI (D900 / D908 / D990); written only if plc.write_sizes.
+      - Board size is set on the HMI (D900 / D908); written only if plc.write_sizes.
+        FOV (D990) comes from the Settings screen, see write_fov() and Workflow._sync_fov().
       - No row / col from the PLC: it walks the grid row by row in a zig-zag along X,
         `grid_x` (D906) points per row -> serpentine().
       - No ALL DONE code: done = D1000 back to 0 with D922 == D920 after at least one point.
@@ -311,13 +330,25 @@ class ExcelPlcLink(PlcLink):
         self.started = False
         self.seen_point = False
 
+    def read_fov(self) -> float:
+        return float(self.bus.read_words(self.r.fov_x, 1)[0])
+
+    def write_fov(self, fov_x_mm: float, fov_y_mm: float) -> None:
+        """D990: one value for X and Y, 16-bit, whole mm. The ladder sets it to 55 at every PLC power-on."""
+        self.bus.write_words(self.r.fov_x, [int(round(fov_x_mm))])
+        time.sleep(self.START_PULSE_SEC)  # let the ladder compute the new grid
+
+    def read_grid(self, length_mm: float, width_mm: float, fov_x_mm: float, fov_y_mm: float) -> tuple[int, int]:
+        """D906 / D914: the ladder computes them all the time from the board size (HMI) and the FOV."""
+        if self.cfg.write_sizes:  # 16-bit, whole mm (ladder uses DIV on D900/D908)
+            self.bus.write_words(self.r.pcb_length, [int(round(length_mm))])
+            self.bus.write_words(self.r.pcb_width, [int(round(width_mm))])
+            time.sleep(self.START_PULSE_SEC)  # let the ladder compute the new grid
+        return self.bus.read_words(self.r.grid_x, 1)[0], self.bus.read_words(self.r.grid_y, 1)[0]
+
     def send_job(self, sn_numeric: int, length_mm: float, width_mm: float, fov_x_mm: float, fov_y_mm: float) -> None:
         self.bus.write_bits(self.r.capture_done, [0])
         self._write_dword(self.r.sn, sn_numeric)
-        if self.cfg.write_sizes:  # 16-bit, whole mm (ladder uses DIV on D900/D908/D990)
-            self.bus.write_words(self.r.pcb_length, [int(round(length_mm))])
-            self.bus.write_words(self.r.pcb_width, [int(round(width_mm))])
-            self.bus.write_words(self.r.fov_x, [int(round(fov_x_mm))])
         # START pulse: SLMP writes are served at the end of a PLC scan, so the program sees 1 for >= 1 scan
         self.bus.write_bits(self.r.start, [1])
         time.sleep(self.START_PULSE_SEC)

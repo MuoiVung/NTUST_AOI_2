@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import math
 import threading
 import time
 
@@ -20,14 +19,9 @@ from ..devices.plc import (
     STATUS_IDLE,
     STATUS_MOVING,
     MemoryBus,
+    grid_for,
     words_to_dword,
 )
-
-
-def grid_for(length_mm: float, width_mm: float, fov_x_mm: float, fov_y_mm: float) -> tuple[int, int]:
-    cols = max(1, math.ceil(length_mm / fov_x_mm))
-    rows = max(1, math.ceil(width_mm / fov_y_mm))
-    return rows, cols
 
 
 class SimPlc:
@@ -80,7 +74,7 @@ class SimPlc:
         width = self._dword(self.r.pcb_width) / 100
         fov_x = self._dword(self.r.fov_x) / 100 or 1
         fov_y = self._dword(self.r.fov_y) / 100 or 1
-        rows, cols = grid_for(length, width, fov_x, fov_y)
+        cols, rows = grid_for(length, width, fov_x, fov_y)
         total = rows * cols
         index = 0
         while index < total:

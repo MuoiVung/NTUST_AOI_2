@@ -8,6 +8,7 @@ Another brand: write one class with open/close/ready/capture and register it in 
 from __future__ import annotations
 
 import random
+import time
 from pathlib import Path
 from typing import Protocol
 
@@ -18,6 +19,27 @@ from ..config import CameraConfig
 
 class CameraError(RuntimeError):
     pass
+
+
+def temp_path(path: Path) -> Path:
+    """Where a photo is written first: beside the _T / _B folders, not in the one the AI PC watches."""
+    return path.parent.parent / f"~{path.parent.name}_{path.name}"
+
+
+def publish(tmp: Path, path: Path, wait_sec: float = 3.0) -> None:
+    """Move a finished photo to its final name, over the old photo if the board is inspected again.
+
+    Windows refuses while somebody (the AI PC, a viewer) has the old photo open: try again for a moment."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    end = time.monotonic() + wait_sec
+    while True:
+        try:
+            tmp.replace(path)
+            return
+        except PermissionError as exc:
+            if time.monotonic() > end:
+                raise CameraError(f"cannot overwrite {path.name}: file in use") from exc
+            time.sleep(0.1)
 
 
 class Camera(Protocol):
@@ -65,7 +87,9 @@ class SimCamera:
         else:
             img = self._synthetic(rng)
         path.parent.mkdir(parents=True, exist_ok=True)
-        img.save(path, quality=90)
+        tmp = temp_path(path)
+        img.save(tmp, quality=90)
+        publish(tmp, path)
         return img.size
 
     def _crop_mock(self, rng: random.Random) -> Image.Image:

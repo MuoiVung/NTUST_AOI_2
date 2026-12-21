@@ -36,7 +36,8 @@ class PlcRegisters:
     heartbeat: str = "M1500"
     capture_request: str = "M1000"  # protocol excel: PLC -> PC, ON = at the point, take the pictures
     done_count: str = "D922"   # protocol excel: number of the current / last point
-    grid_x: str = "D906"       # protocol excel: points per row (X)
+    grid_x: str = "D906"       # protocol excel: points per row (X) = columns
+    grid_y: str = "D914"       # protocol excel: points per column (Y) = rows
     link_status: str = ""      # protocol excel: D1800, PLC's view of the link: 1 OK, 2 heartbeat timeout
 
 
@@ -83,8 +84,12 @@ class ShopfloorConfig:
 
 @dataclass
 class AiConfig:
-    shared_images_root: str = ""
-    job_timeout_sec: float = 300.0
+    base_url: str = "http://192.168.50.2:8765"
+    token_env: str = "AOI_API_TOKEN"     # NAME of the environment variable that holds the token
+    barcode_mode: str = "scan"           # test = no S/N sent, only for commissioning with the AI team
+    request_timeout_sec: float = 10.0
+    ready_timeout_sec: float = 120.0     # each of: stopped, started, S/N received
+    result_timeout_sec: float = 120.0    # after the last photo
 
 
 @dataclass
@@ -97,16 +102,22 @@ class AppConfig:
         default_factory=lambda: [CameraConfig("CAM1", "TOP"), CameraConfig("CAM2", "BOTTOM")]
     )
     thumbnail_px: int = 360
+    min_free_gb: float = 50.0            # red disk warning on the screen below this
     shopfloor: ShopfloorConfig = field(default_factory=ShopfloorConfig)
     ai: AiConfig = field(default_factory=AiConfig)
     default_fov_x_mm: float = 40.0
     default_fov_y_mm: float = 40.0
     sim: bool = False
     images_root: Optional[Path] = None  # config `images_dir`; None = <data_dir>/images
+    results_root: Optional[Path] = None  # config `results_dir`; None = <data_dir>/done
 
     @property
     def images_dir(self) -> Path:
         return self.images_root or self.data_dir / "images"
+
+    @property
+    def results_dir(self) -> Path:
+        return self.results_root or self.data_dir / "done"
 
     @property
     def db_path(self) -> Path:
@@ -125,9 +136,14 @@ def load_config(path: str | Path | None, sim: bool = False, real_cameras: bool =
     cfg.machine_id = raw.get("machine_id", cfg.machine_id)
     data_dir = Path(raw.get("data_dir", "./data"))
     cfg.data_dir = data_dir if data_dir.is_absolute() else (base / data_dir).resolve()
-    if raw.get("images_dir"):
-        images_dir = Path(os.path.expandvars(str(raw["images_dir"])))  # %USERPROFILE% etc.
-        cfg.images_root = images_dir if images_dir.is_absolute() else (base / images_dir).resolve()
+
+    def folder(key: str) -> Path | None:
+        if not raw.get(key):
+            return None
+        path = Path(os.path.expandvars(str(raw[key])))  # %USERPROFILE% etc.
+        return path if path.is_absolute() else (base / path).resolve()
+
+    cfg.images_root, cfg.results_root = folder("images_dir"), folder("results_dir")
 
     ui = raw.get("ui", {})
     cfg.ui = UiConfig(
@@ -157,6 +173,7 @@ def load_config(path: str | Path | None, sim: bool = False, real_cameras: bool =
         cfg.cameras = [_camera(c, base) for c in cams]
     elif isinstance(cams, dict):  # tolerate {list: [...], thumbnail_px: ...}
         cfg.cameras = [_camera(c, base) for c in cams.get("list", [])]
+    cfg.min_free_gb = float(raw.get("min_free_gb", cfg.min_free_gb))
     cfg.thumbnail_px = int(raw.get("thumbnail_px", cfg.thumbnail_px))
 
     sf = raw.get("shopfloor", {})
@@ -164,8 +181,12 @@ def load_config(path: str | Path | None, sim: bool = False, real_cameras: bool =
 
     ai = raw.get("ai", {})
     cfg.ai = AiConfig(
-        shared_images_root=ai.get("shared_images_root", ""),
-        job_timeout_sec=float(ai.get("job_timeout_sec", 300)),
+        base_url=str(ai.get("base_url", cfg.ai.base_url)),
+        token_env=str(ai.get("token_env", cfg.ai.token_env)),
+        barcode_mode=str(ai.get("barcode_mode", cfg.ai.barcode_mode)),
+        request_timeout_sec=float(ai.get("request_timeout_sec", cfg.ai.request_timeout_sec)),
+        ready_timeout_sec=float(ai.get("ready_timeout_sec", cfg.ai.ready_timeout_sec)),
+        result_timeout_sec=float(ai.get("result_timeout_sec", cfg.ai.result_timeout_sec)),
     )
 
     defaults = raw.get("defaults", {})

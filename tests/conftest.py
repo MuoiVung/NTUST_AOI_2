@@ -12,6 +12,7 @@ from aoi.db import Store
 from aoi.devices.camera import SimCamera
 from aoi.devices.plc import MemoryBus, PlcLink
 from aoi.integrations.shopfloor import SimShopfloor
+from aoi.sim.ai_sim import SimAiPc
 from aoi.sim.plc_sim import SimPlc
 from aoi.storage import ImageStore
 
@@ -24,6 +25,7 @@ class Rig:
     bus: MemoryBus
     sim_plc: SimPlc
     workflow: Workflow
+    ai: SimAiPc
 
     def wait_state(self, state: State, timeout: float = 10.0) -> None:
         end = time.time() + timeout
@@ -51,14 +53,18 @@ def rig(tmp_path: Path):
     cfg.plc.move_timeout_sec = 3
     cfg.thumbnail_px = 64
     store = Store(cfg.db_path)
-    images = ImageStore(cfg.images_dir, tmp_path / "thumbs", "", cfg.thumbnail_px)
+    images = ImageStore(cfg.images_dir, cfg.results_dir, tmp_path / "thumbs", cfg.thumbnail_px)
     bus = MemoryBus()
     sim_plc = SimPlc(bus, cfg.plc.registers, move_time_sec=0.01)
     cams = [SimCamera(c, None, size=(320, 240)) for c in cfg.cameras]
-    wf = Workflow(cfg, store, PlcLink(bus, cfg.plc), cams, SimShopfloor(), images)
+    ai = SimAiPc(images, delay_sec=0.05, ng_rate=0)
+    ai.is_mock = False  # stands in for the real AI PC: normal folders (mock folders: test_settings.py)
+    cfg.ai.ready_timeout_sec = cfg.ai.result_timeout_sec = 5
+    cfg.ai.barcode_mode = "test"  # the demo S/Ns have letters; mode scan: test_ai_pc.py
+    wf = Workflow(cfg, store, PlcLink(bus, cfg.plc), cams, SimShopfloor(), images, ai)
     sim_plc.start()
     wf.start()
-    r = Rig(cfg, store, images, bus, sim_plc, wf)
+    r = Rig(cfg, store, images, bus, sim_plc, wf, ai)
     r.wait_state(State.IDLE)
     yield r
     wf.shutdown()

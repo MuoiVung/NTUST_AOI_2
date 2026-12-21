@@ -7,16 +7,21 @@ machine_id: AOI-01
 # Where the SQLite database, thumbnails and logs are stored.
 data_dir: ./data
 
-# Where camera images + AI results go (one folder per board: {P/N}_{S/N}).
-# This folder is shared to the AI PC (see ai.shared_images_root). Empty = <data_dir>/images.
+# Where the camera photos go: {P/N}_{S/N}_T and {P/N}_{S/N}_B, one folder per side (AI team: "data").
+# Shared to the AI PC (read). Empty = <data_dir>/images.
 # Used in simulation too, so the AI PC can be tested with simulated boards.
 # %USERPROFILE% = C:\Users\<user> of the PC the app runs on (works after cloning to another PC).
 images_dir: '%USERPROFILE%\Desktop\AIPC_IPC_Testing\aoi_images'
 
+# Where the AI PC writes {P/N}\{S/N}\result.json (repeat: {S/N}_2 ...) + 4 stitched images (AI team: "done"). The app only reads it.
+# Shared to the AI PC (read + write). Empty = <data_dir>/done.
+# Simulated AI PC (Settings, Manual): uses mock_aoi_images and mock_done beside these two folders instead.
+results_dir: '%USERPROFILE%\Desktop\AIPC_IPC_Testing\done'
+
 ui:
   title: NTUST AOI
-  port: 8080            # also used by the AI PC job API: http://<this-pc>:8080/api/...
-  host: 0.0.0.0         # 0.0.0.0 so the AI PC can reach the job API
+  port: 8080            # also the read-only API: http://<this-pc>:8080/api/...
+  host: 0.0.0.0         # 0.0.0.0 so other PCs can open the screen
   window_size: [1440, 900]
   fullscreen: false
 
@@ -28,12 +33,13 @@ plc:
   # protocol: excel = the real PLC (docs/PLC_Register_Map.xlsx is the reference; ExcelPlcLink in
   # devices/plc.py). --sim always uses the simulator's own protocol and addresses.
   protocol: excel
-  write_sizes: false          # true = app writes board X/Y + FOV; false = operator sets them on the HMI
+  write_sizes: false          # true = app writes board X/Y; false = operator sets them on the HMI
   registers:
     sn: D4000                 # PC->PLC  S/N, 32-bit (numeric S/N; text S/N -> 0)
     pcb_length: D900          # board X length, mm   (Excel: PC read only - written only if write_sizes)
     pcb_width: D908           # board Y length, mm   (idem)
-    fov_x: D990               # FOV, mm, one value (ladder); Excel D902/D910 = step computed by the PLC
+    fov_x: D990               # PC->PLC  FOV, whole mm, one value for X and Y; from the Settings screen.
+                              # Known from the ladder only, NOT in the Excel (D902/D910 there are read only)
     start: M10                # PC->PLC  START pulse (ladder "start button"; NOT in the Excel yet)
     status: D1000             # PLC->PC  0 not running, 1 capturing (0.1 s), 2 moving
     capture_request: M1000    # PLC->PC  ON = at the point, waiting for the pictures
@@ -41,13 +47,14 @@ plc:
     done_count: D922          # PLC->PC  number of the current point (1..total)
     point_total: D920         # PLC->PC  total points
     grid_x: D906              # PLC->PC  points per row (zig-zag along X -> r/c in file names)
+    grid_y: D914              # PLC->PC  rows; D906 / D914 are read BEFORE START and sent to the AI PC as x / y
     heartbeat: M1500          # PLC sets 1, PC writes 0 every 0.5 s (own thread); not cleared in 3 s -> D1800 = 2
     link_status: D1800        # PLC->PC  1 link OK, 2 heartbeat timeout (shown in Devices)
   move_timeout_sec: 30        # max wait between two capture requests
   start_timeout_sec: 15       # max wait for the first capture request
 
 cameras:
-  # One entry per camera. side TOP -> images in {P/N}_{S/N}_F, BOTTOM -> {P/N}_{S/N}_B.
+  # One entry per camera. side TOP -> images in {P/N}_{S/N}_T, BOTTOM -> {P/N}_{S/N}_B.
   # type: sim | ids (IDS U3-399xCP-C, driver src/aoi/devices/ids_camera.py). --sim uses sim
   # unless --real-cameras is given.
   # serial: serial number (or the camera name set in IDS peak Cockpit: TOP / BOTTOM).
@@ -60,6 +67,8 @@ cameras:
   - {id: CAM2, side: BOTTOM, type: ids, serial: '4110081259', user_set: '', timeout_ms: 3000,
      settings_file: camera_settings/BOTTOM.cset}
 
+min_free_gb: 50           # warning on the screen when the images disk has less free space (~1.1 GB per 9-point board)
+
 thumbnail_px: 360         # size of the preview images shown in the UI
 
 shopfloor:
@@ -67,11 +76,15 @@ shopfloor:
   timeout_sec: 5
 
 ai:
-  # images_dir as the AI PC sees it (Windows share). The AI job's folder_path
-  # is this + "\{P/N}_{S/N}". %COMPUTERNAME% = this PC's name; an IP also works
-  # (\\192.168.x.x\AIPC_IPC_Testing\aoi_images). Empty = local path (AI on the same PC).
-  shared_images_root: \\%COMPUTERNAME%\AIPC_IPC_Testing\aoi_images
-  job_timeout_sec: 300      # job back to PENDING if the AI PC does not answer in time
+  # The AI team's HTTP API ("windows_ipc"). The app sends stop / start / scan; the AI PC reads the
+  # photos from the shared images_dir by itself and writes the result into results_dir.
+  base_url: http://192.168.50.2:8765
+  token_env: AOI_API_TOKEN  # NAME of the Windows environment variable with the token. Never put the token here.
+  barcode_mode: scan        # scan = the app sends the S/N (digits only). test = the AI PC reads it from the folder
+                            # name: only for commissioning with the AI team, not for production
+  request_timeout_sec: 10
+  ready_timeout_sec: 120    # max wait for each of: stopped, started, S/N received
+  result_timeout_sec: 120   # max wait for the result after the last photo
 
 # Defaults for the Settings screen (first start only).
 defaults:

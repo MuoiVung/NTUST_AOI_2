@@ -16,10 +16,9 @@ Muốn biết code chạy thế nào thì đọc [README.vi.md](README.vi.md). G
 
 - ✅ **App chạy trọn quy trình ở chế độ mô phỏng** (không cần phần cứng).
 - ✅ **Ngày 2026-12-11 đã kiểm tra trọn một bo trên máy thật**, dùng PLC thật và cả 2 camera thật: 9 điểm, 18 ảnh, bắt tay với PLC đúng.
-- ✅ Phần AI chạy được với **AI giả** (Mock AI PC). Chưa có model AI thật.
+- ✅ App đã chạy được với **máy AI thật**: 2 bo đầu tiên ngày 2026-12-21, dùng PLC, camera và máy AI thật.
 - ⏳ Còn thiếu:
-  - model AI thật và định dạng kết quả AI chính thức (nhóm AI),
-  - thử với máy AI đặt trên máy khác,
+  - thử với máy AI thật,
   - vài tín hiệu PLC (nhóm PLC),
   - chỉnh lại thông số camera cho tốt hơn (ánh sáng).
 
@@ -34,19 +33,19 @@ Ký hiệu: ✅ xong và đã thử · 🟡 xong, cần thử hoặc chỉnh th�
 | Khung app: một chương trình, cửa sổ NiceGUI + trình duyệt, SQLite | ✅ | `python -m aoi`, không Docker, không server |
 | Mô phỏng mọi thứ (PLC, camera, shopfloor, máy AI) | ✅ | `AOI-simulation.bat` / `--sim` |
 | Giao diện vận hành: Run / History / Devices / Settings | ✅ | tab Run làm lại ngày 2026-12-11 (xem 3.6) |
-| Tra shopfloor theo S/N + Manual mode | 🟡 | chạy được với shopfloor mô phỏng; **chưa thử shopfloor thật**; cần xác nhận trường P/N |
-| Cấu trúc thư mục ảnh đã thống nhất với nhóm AI | ✅ | `{P/N}_{S/N}\{P/N}_{S/N}_F\{S/N}_r1c1.png` |
+| Tra shopfloor theo S/N, hoặc tự nhập P/N và kích thước | 🟡 | chạy được với shopfloor mô phỏng; **chưa thử shopfloor thật**; cần xác nhận trường P/N |
+| Cấu trúc thư mục ảnh đã thống nhất với nhóm AI | ✅ | `{P/N}_{S/N}_T\{S/N}_r1c1.png` |
 | PLC thật (FX5U, SLMP) | ✅ | chạy trọn một bo ngày 2026-12-11; địa chỉ thanh ghi theo file Excel của nhóm PLC |
 | Heartbeat PLC (M1500) + trạng thái kết nối (D1800) | ✅ | luồng riêng, 0,5 s một lần, hiện ở tab Devices |
 | Camera IDS thật (TOP + BOTTOM) | ✅ | chụp song song khoảng 1,4 s mỗi điểm; PNG 4504×4504 |
 | File thông số camera, nạp lại mỗi lần mở app | ✅ | `camera_settings/*.cset` |
 | Chất lượng ảnh (phơi sáng, gain, cân bằng trắng) | 🟡 | phơi sáng 170–344 ms và gain 8–9 là quá cao; BOTTOM đang để cân bằng trắng tự động → cần chỉnh lại ánh sáng |
-| API giao việc cho máy AI + bộ cài cho máy AI (`ai_pc_kit/`) | ✅ | đã thử ngay trên máy AOI qua thư mục chia sẻ Windows |
-| Máy AI giả có sẵn trong app (công tắc trên thanh tiêu đề) | ✅ | kết quả giả, khoảng 12 s mỗi bo |
-| Model AI thật | ⏳ | hàm `detect()` trong `ai_pc_kit/ai_worker.py` mới là bản tạm (việc của nhóm AI) |
-| Máy AI đặt trên máy khác | ⏳ | các bước đã có sẵn trong `ai_pc_kit/README.md` |
-| Tên file kết quả AI / định dạng `result.json` chính thức | ⏳ | 5 tên file hiện tại là tạm (nhóm AI quyết định) |
-| Test tự động | ✅ | `pytest`: 19 test, qua hết, toàn bộ chạy mô phỏng |
+| Nối máy AI qua HTTP (`windows_ipc`): stop / start / scan, kết quả lấy từ `done\{P/N}\{S/N}` | ✅ | 2 bo thật đầu tiên ngày 2026-12-21 (P/N `board14_01`, 3x2, FOV 55) |
+| Máy AI giả có sẵn trong app (công tắc trong Settings) | ✅ | kết quả ngẫu nhiên |
+| Model AI thật | 🟡 | nằm trên máy AI (nhóm AI) |
+| Thử thêm với máy AI thật | 🟡 | còn phải thử: chạy lại cùng S/N, Stop / đóng app khi đang chạy, P/N khác |
+| File kết quả AI / định dạng `result.json` | ✅ | theo mẫu của nhóm AI |
+| Test tự động | ✅ | `pytest`: 52 test, qua hết, toàn bộ chạy mô phỏng |
 | Chép ảnh sang NAS/server, thay đổi DB trước khi chạy sản xuất | ⏳ | mới thảo luận (`docs/thao_luan/02`, `03`) |
 | Đóng gói thành một file .exe | ⏳ | không bắt buộc |
 
@@ -116,14 +115,24 @@ Ký hiệu: ✅ xong và đã thử · 🟡 xong, cần thử hoặc chỉnh th�
 - Tạm thời không hiển thị ảnh kết quả AI (ảnh ghép, ảnh đánh dấu lỗi) trên giao diện (quyết định ngày 2026-12-11).
 - Tài liệu: README tiếng Anh và tiếng Việt, cùng file tiến độ này.
 
+### 3.7 2026-12-21 – cách nối máy AI mới (`windows_ipc`)
+
+- Giờ app gọi máy AI: P/N mới thì `stop` → `start`, cùng P/N thì chỉ `scan`. PLC chỉ chạy sau khi máy AI xác nhận S/N.
+- Kết quả (4 ảnh ghép, OK/NG từng ảnh) lấy từ `done\{P/N}\{S/N}\` (windows_ipc v3), hiện ở tab Run và History.
+- Kiểm tra lại một bo: máy AI cấp số lần (`{S/N}_2`, `_3`…); ảnh vào `_T_2` / `_B_2`, kết quả vào `{S/N}_2`. Bấm Stop hoặc đóng app thì ảnh của bo dở bị xóa ngay; nếu dừng vì lỗi thì giữ đến khi chạy lại bo đó.
+- Settings: có mật khẩu admin; bấm Save thì FOV được gửi xuống PLC (D990); Auto / Manual với công tắc "Simulate" cho máy AI, shopfloor, PLC, camera và thời gian chờ AI cũng nằm ở đây. Mở lại app vẫn giữ nguyên, và bị khóa khi bo đang chạy.
+- Mỗi lần kiểm tra lưu thêm những phần nào được mô phỏng, và lưới x, y. Sắp đầy ổ đĩa thì có cảnh báo.
+- Hỏi Yes/No khi bấm Stop hoặc đóng app lúc AI chưa xong; đóng app thì gửi `stop`.
+- Đã bỏ API cũ kiểu "máy AI tự hỏi việc"; `ai_pc_kit/` không còn dùng.
+
 ---
 
 ## 4. Việc chưa xong – ai làm
 
 | Việc | Ai làm | Nằm ở đâu trong code |
 |---|---|---|
-| Model AI thật, tên file kết quả chính thức, định dạng `result.json` | nhóm AI | `ai_pc_kit/ai_worker.py`, `RESULT_FILES` trong `storage.py`, `api.py` |
-| Thử với máy AI đặt trên máy khác trong mạng | nhóm AOI + nhóm AI | `ai_pc_kit/README.md` |
+| Trả lời các câu hỏi còn mở về AI (STATUS.md, mục 4) | nhóm AI | `integrations/ai_pc.py`, `storage.py` |
+| Chạy lại cùng S/N, Stop và P/N khác với máy AI thật; S/N có chữ | nhóm AOI + nhóm AI | README 5.6 |
 | Thêm bit START, ALL DONE, hàng/cột vào file Excel thanh ghi; hoàn thiện ladder | nhóm PLC | `config.yaml`, `ExcelPlcLink` |
 | Cải thiện ánh sáng, rồi cố định phơi sáng / gain / cân bằng trắng | nhóm phần cứng + AOI | `camera_settings/`, mục 5.5 trong README |
 | Xác nhận trường nào của shopfloor chứa P/N; thử shopfloor thật | nhóm AOI + IT | `integrations/shopfloor.py` |
@@ -132,7 +141,7 @@ Ký hiệu: ✅ xong và đã thử · 🟡 xong, cần thử hoặc chỉnh th�
 
 Những giới hạn cần biết:
 
-- Nút **Abort** không dừng chuyển động của PLC. Muốn dừng máy thì dùng HMI hoặc nút dừng khẩn.
+- Nút **Stop** (trước là "Abort") không dừng chuyển động của PLC. Muốn dừng máy thì dùng HMI hoặc nút dừng khẩn.
 - PLC chỉ nhận **một** kết nối. Khi app đang chạy, công cụ khác không kết nối vào PLC được.
 - Mỗi lúc chỉ **một chương trình** được dùng camera: đóng IDS peak Cockpit trước khi mở app.
 

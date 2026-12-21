@@ -17,8 +17,8 @@ push it with the work, so the next person / PC / Claude session continues from i
   All machine settings in `config.yaml` + `config.py`. No hard-coded IPs or paths.
 - New hardware = new class behind the existing interface (`devices/plc.py`
   RegisterBus, `devices/camera.py` Camera), plus a simulated version.
-- Do not change the AI PC job API shape (`api.py`) without telling the AI team;
-  keep `ai_pc_kit/ai_worker.py` and `sim/ai_sim.py` in step with it.
+- The AI PC API belongs to the AI team (`integrations/ai_pc.py`); keep `sim/ai_sim.py` in step with it.
+  Its token stays in the environment variable `AOI_API_TOKEN`: never in code, config, logs or git.
 - Every change: run `.venv\Scripts\python -m pytest` (must pass) and try
   `.venv\Scripts\python -m aoi --sim --browser`. Add a test in `tests/` for new
   workflow behaviour; tests run fully in simulation.

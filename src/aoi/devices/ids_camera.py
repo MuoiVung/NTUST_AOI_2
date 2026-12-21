@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import CameraConfig
-from .camera import CameraError
+from .camera import CameraError, publish, temp_path
 
 log = logging.getLogger("aoi.camera")
 _lib_lock = threading.Lock()
@@ -274,14 +274,14 @@ class IdsCamera:
             raise CameraError(f"{self.id}: capture failed: {exc}") from exc
 
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.stem + ".part" + path.suffix)
+        tmp = temp_path(path)
         suffix = path.suffix.lower()
         if suffix in (".png", ".bmp", ".tiff"):
             img.save(str(tmp))  # IDS writer, fast
         else:  # .jpg etc.: PIL, quality 95
             from PIL import Image
             Image.fromarray(img.to_numpy_array()).save(tmp, quality=95)
-        tmp.replace(path)  # the AI PC never sees a half-written file
+        publish(tmp, path)  # the AI PC never sees a half-written file
         return img.width, img.height
 
     def _drop_old_frames(self) -> None:

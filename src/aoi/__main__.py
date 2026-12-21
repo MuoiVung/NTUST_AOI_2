@@ -38,18 +38,27 @@ def main() -> None:
     ap.add_argument("--config", default=str(DEFAULT_CONFIG), help="path to config.yaml")
     ap.add_argument("--sim", action="store_true", help="simulate PLC, cameras, shopfloor and AI PC")
     ap.add_argument("--no-sim-ai", action="store_true",
-                    help="with --sim: do not start the built-in fake AI PC (use a real AI PC worker)")
+                    help="with --sim: do not start the built-in fake AI PC (use the real AI PC)")
     ap.add_argument("--real-cameras", action="store_true",
                     help="with --sim: use the real cameras from config.yaml (PLC, shopfloor, AI stay simulated)")
     ap.add_argument("--browser", action="store_true", help="serve the UI to browsers instead of a desktop window")
+    ap.add_argument("--reset-admin-password", action="store_true",
+                    help="forget the admin password of the Settings screen and exit (with --sim: of the simulation)")
     args = ap.parse_args()
 
-    from nicegui import ui
+    from nicegui import app, ui
 
+    from . import window_guard
     from .app import build, install
     from .config import load_config
 
     cfg = load_config(args.config, sim=args.sim, real_cameras=args.real_cameras)
+    if args.reset_admin_password:
+        from .admin import Admin
+        from .db import Store
+        Admin(Store(cfg.db_path)).reset()
+        print("Admin password removed. Open Settings and press Unlock to choose a new one.")
+        return
     if already_running(cfg.ui.port):
         # a second copy would fight over the cameras and the PLC's single connection
         tell_user(f"The AOI app is already running (port {cfg.ui.port} is in use).\n\n"
@@ -66,6 +75,9 @@ def main() -> None:
     if args.browser:
         ui.run(show=False, **common)
     else:
+        # ask Yes/No when the window is closed while a board is in work (runs in the window process)
+        app.native.start_args["func"] = window_guard.install
+        app.native.start_args["args"] = cfg.ui.port
         ui.run(native=True, window_size=tuple(cfg.ui.window_size), fullscreen=cfg.ui.fullscreen, **common)
 
 

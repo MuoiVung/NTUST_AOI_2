@@ -15,7 +15,7 @@ from aoi.devices.plc import (
 
 REGS = PlcRegisters(sn="D4000", pcb_length="D900", pcb_width="D908", fov_x="D990", start="M10",
                     status="D1000", capture_request="M1000", capture_done="M1005",
-                    done_count="D922", point_total="D920", grid_x="D906", heartbeat="M1500")
+                    done_count="D922", point_total="D920", grid_x="D906", grid_y="D914", heartbeat="M1500")
 
 
 def make_link():
@@ -56,3 +56,10 @@ def test_one_board_like_the_ladder():
     assert link.read_status().status == STATUS_ALL_DONE
     link.clear_start()
     assert link.read_status().status == STATUS_IDLE
+
+
+def test_grid_is_read_before_start():
+    bus, link = make_link()
+    bus.poke_words("D906", [3]); bus.poke_words("D914", [2])
+    assert link.read_grid(100, 80, 44, 44) == (3, 2)            # x = columns, y = rows; shopfloor size not used
+    assert bus.peek_words("D900", 1) == [0]                     # nothing written to the HMI values

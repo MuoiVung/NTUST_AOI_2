@@ -6,54 +6,60 @@ to the workflow. It never talks to the PLC or cameras directly.
 
 from __future__ import annotations
 
+import shutil
 import time
-from typing import Optional
 
 from nicegui import ui
 
+from .admin import MIN_LENGTH
 from .app import Context
-from .core.workflow import SETTING_FOV_X, SETTING_FOV_Y, StartRequest, State
+from .core.workflow import (
+    SETTING_AI_TIMEOUT,
+    SETTING_FOV_X,
+    SETTING_FOV_Y,
+    StartRequest,
+    State,
+)
 from .db import Image, Run
-from .storage import ImageStore
+from .simulation import fov_goes_to_plc, names
+from .storage import MOCK, ImageStore
 
 RESULT_COLOR = {"OK": "positive", "NG": "negative"}
 STATE_COLOR = {
     State.IDLE: "positive", State.ERROR: "negative", State.CONNECTING: "warning",
     State.CAPTURING: "primary", State.WAIT_PLC: "primary", State.SENDING: "primary",
     State.LOOKUP: "primary", State.FINISHING: "primary", State.STOPPED: "grey",
+    State.AI_PREPARE: "primary", State.WAIT_AI: "primary",
 }
 
 
 def thumb_url(img: Image) -> str:
-    return f"/media/thumbs/{img.thumb_rel_path or img.rel_path}"
+    # ?v= : a board inspected again overwrites its files, the browser must not show the old ones
+    return f"/media/thumbs/{img.thumb_rel_path or img.rel_path}?v={img.id}"
 
 
 def image_url(img: Image) -> str:
-    return f"/media/images/{img.rel_path}"
+    return f"{media_url('images', img.rel_path)}?v={img.id}"
 
 
-def defects_svg(img: Image) -> str:
-    parts = []
-    for d in img.defects:
-        bbox = d.get("bbox") or []
-        if len(bbox) != 4:
-            continue
-        x, y, w, h = bbox
-        label = f"{d.get('type', 'defect')} {float(d.get('score', 0)):.2f}"
-        parts.append(
-            f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="none" stroke="#ff1744" stroke-width="6"/>'
-            f'<text x="{x}" y="{max(0, y - 10)}" fill="#ff1744" font-size="36" font-weight="bold">{label}</text>'
-        )
-    return "".join(parts)
+ADMIN_IDLE_SEC = 300   # Settings lock themselves after this time without a change
 
 
-SIDE_LABEL = {"TOP": "F - front", "BOTTOM": "B - back"}
+def media_url(kind: str, rel: str) -> str:
+    """kind = images | results; see install() in app.py"""
+    return f"/media/mock_{kind}/{rel[len(MOCK):]}" if rel.startswith(MOCK) else f"/media/{kind}/{rel}"
+
+
+SIDE_LABEL = {"TOP": "T - top", "BOTTOM": "B - bottom"}
 TILE_PX = 180          # every camera thumbnail is shown at TILE_PX x TILE_PX (images are square, 4504 x 4504)
 IMAGE_AREA = "h-[calc(100vh-330px)] min-h-[360px]"   # fixed-height F / B panels; they scroll inside
 
 
+VIEWS = {"photos": "Camera photos", "binary_overlay": "AI: defects marked", "original": "AI: stitched"}
+
+
 def open_image_dialog(img: Image) -> None:
-    """One camera patch, with the AI's boxes (if result.json named this patch)."""
+    """One camera photo in full size, with its OK / NG."""
     with ui.dialog() as dialog, ui.card().classes("w-[90vw] max-w-none"):
         with ui.row().classes("w-full items-center"):
             ui.label(f"{SIDE_LABEL.get(img.side, img.side)}  r{img.row + 1}c{img.col + 1}  -  "
@@ -64,9 +70,7 @@ def open_image_dialog(img: Image) -> None:
             ui.button("Download", icon="download",
                       on_click=lambda: ui.navigate.to(f"/api/images/{img.id}/file", new_tab=True)).props("flat")
             ui.button(icon="close", on_click=dialog.close).props("flat round")
-        ui.interactive_image(image_url(img), content=defects_svg(img)).classes("w-full")
-        for d in img.defects:
-            ui.label(f"- {d.get('type')}  score {d.get('score')}  bbox {d.get('bbox')}").classes("text-sm")
+        ui.image(image_url(img)).props("no-transition").classes("w-full")
     dialog.open()
 
 
@@ -76,34 +80,20 @@ def open_big_image(title: str, url: str) -> None:
             ui.label(title).classes("text-lg")
             ui.space()
             ui.button(icon="close", on_click=dialog.close).props("flat round")
-        ui.image(url).props("no-transition").classes("w-full")
+        ui.image(url).props("no-transition loading=eager").classes("w-full")
     dialog.open()
 
 
-def ai_result_panel(run: Run, images: ImageStore) -> None:  # unused for now (decided 2026-12-11)
-    """The stitched / detected board images the AI PC wrote into {P/N}_{S/N}_RESULT."""
-    files = images.result_files_rel(run.folder, images.board_base(run.p_no, run.sn))
-    found = {k: rel for k, rel in files.items() if images.abs_image(rel).is_file()}
-    if not any(k.endswith(("_detected", "_stitched")) for k in found):
+def mosaic_view(run: Run, images: ImageStore, side: str, kind: str) -> None:
+    """One stitched board image of the AI PC (kind: original | binary_overlay); click = full size."""
+    rel = images.mosaics_rel(run.result_dir or "").get(f"{images.side_suffix(side)}_{kind}")
+    if rel is None:
+        ui.label("no AI image").classes("text-gray-400 text-sm")
         return
-    with ui.row().classes("w-full items-center"):
-        ui.label("AI result").classes("text-sm font-bold text-gray-600")
-        view = ui.toggle({"detected": "Detected", "stitched": "Stitched original"}, value="detected").props("dense")
-        ui.space()
-        if "json" in found:
-            ui.link("result.json", f"/api/runs/{run.id}/result/json", new_tab=True).classes("text-sm")
-    with ui.grid(columns=2).classes("w-full gap-2"):
-        for side, label in (("F", "F - front"), ("B", "B - back")):
-            with ui.column().classes("gap-0"):
-                ui.label(label).classes("text-xs text-gray-500")
-                for kind in ("detected", "stitched"):
-                    rel = found.get(f"{side}_{kind}")
-                    if rel is None:
-                        continue
-                    url = f"/media/images/{rel}?v={int(images.abs_image(rel).stat().st_mtime)}"
-                    ui.image(url).props("no-transition no-spinner").classes("w-full cursor-pointer rounded") \
-                        .on("click", lambda _e, u=url, t=f"{label} - {kind}": open_big_image(t, u)) \
-                        .bind_visibility_from(view, "value", value=kind)
+    url = f"{media_url('results', rel)}?v={run.id}"
+    title = f"{run.run_code}  -  {SIDE_LABEL.get(side, side)}  -  {VIEWS[kind]}"
+    ui.image(url).props("no-transition no-spinner loading=eager").classes("w-full cursor-pointer rounded") \
+        .on("click", lambda: open_big_image(title, url))
 
 
 def image_grid(images: list[Image], side: str, with_title: bool = True) -> None:
@@ -134,21 +124,36 @@ def image_grid(images: list[Image], side: str, with_title: bool = True) -> None:
                     ui.label(f"r{r + 1}c{c + 1}").classes("absolute top-0 left-0 bg-black/60 text-white text-xs px-1")
 
 
-def run_summary(run: Run, ai_status: Optional[str]) -> None:
+def status_text(run: Run) -> str:
+    """Waiting for the AI PC is part of the run: the operator sees RUNNING until the result is there."""
+    return "RUNNING" if run.status == "AI_PENDING" else run.status
+
+
+def warning_badges(run: Run) -> None:
+    """A verdict that must not be used for production says so."""
+    if run.simulated or run.mock_ai:
+        ui.badge(f"SIMULATED: {run.simulated or 'AI PC'}" + (" - random result" if run.mock_ai else ""), color="orange")
+    if run.barcode_mode == "test":
+        ui.badge("S/N not sent to the AI PC", color="orange")
+
+
+def run_summary(run: Run) -> None:
     with ui.row().classes("items-center gap-3"):
         if run.result:
             ui.label(run.result).classes(
                 f"text-5xl font-black {'text-green-600' if run.result == 'OK' else 'text-red-600'}")
         elif run.status == "AI_PENDING":
             ui.spinner(size="lg")
-            ui.label("AI checking..." if ai_status == "IN_PROGRESS" else "Waiting for AI PC").classes("text-xl")
+            ui.label("AI checking...").classes("text-xl")
         else:
             ui.label(run.status).classes("text-2xl font-bold text-gray-600")
+        warning_badges(run)
     rows = [
         ("S/N", run.sn), ("P/N", run.p_no or "-"), ("M_NO", run.m_no), ("Model", run.model or "-"),
         ("PCB", f"{run.pcb_length_mm:g} x {run.pcb_width_mm:g} mm"),
         ("FOV", f"{run.fov_x_mm:g} x {run.fov_y_mm:g} mm"), ("Points", str(run.points_total)),
-        ("Status", run.status), ("Started", run.created_at.strftime("%Y-%m-%d %H:%M:%S")),
+        ("Inspection ID", run.inspection_id or "-"), ("Grid", f"{run.grid_x} x {run.grid_y}" if run.grid_x else "-"), ("Simulated", run.simulated or ("AI PC" if run.mock_ai else "-")),
+        ("Status", status_text(run)), ("Started", run.created_at.strftime("%Y-%m-%d %H:%M:%S")),
     ]
     with ui.grid(columns=2).classes("gap-x-4 gap-y-0 text-sm"):
         for k, v in rows:
@@ -158,7 +163,7 @@ def run_summary(run: Run, ai_status: Optional[str]) -> None:
         ui.label(run.error).classes("text-red-600 text-sm")
 
 
-def run_summary_bar(run: Run, ai_status: Optional[str]) -> None:
+def run_summary_bar(run: Run) -> None:
     """Same facts as run_summary, in one horizontal line (Run tab)."""
     with ui.row().classes("items-center gap-6 no-wrap"):
         if run.result:
@@ -166,12 +171,13 @@ def run_summary_bar(run: Run, ai_status: Optional[str]) -> None:
                 f"text-4xl font-black {'text-green-600' if run.result == 'OK' else 'text-red-600'}")
         elif run.status == "AI_PENDING":
             ui.spinner(size="md")
-            ui.label("AI checking..." if ai_status == "IN_PROGRESS" else "Waiting for AI PC").classes("text-lg")
+            ui.label("AI checking...").classes("text-lg")
         else:
             ui.label(run.status).classes("text-xl font-bold text-gray-600")
+        warning_badges(run)
         for k, v in (("S/N", run.sn), ("P/N", run.p_no or "-"),
                      ("PCB", f"{run.pcb_length_mm:g} x {run.pcb_width_mm:g} mm"),
-                     ("Points", str(run.points_total)), ("Status", run.status),
+                     ("Points", str(run.points_total)), ("Status", status_text(run)),
                      ("Started", run.created_at.strftime("%H:%M:%S"))):
             with ui.column().classes("gap-0"):
                 ui.label(k).classes("text-xs text-gray-500")
@@ -193,17 +199,16 @@ def register_ui(ctx: Context) -> None:
             ui.label(cfg.ui.title).classes("text-xl font-bold")
             if cfg.sim:
                 ui.badge("SIMULATION", color="orange")
+            mode_badge = ui.badge("")
             ui.space()
             state_badge = ui.badge("", color="grey").classes("text-base px-3 py-1")
             plc_chip = ui.chip("PLC", icon="settings_input_component").props("dense")
             cam_chip = ui.chip("Cameras", icon="photo_camera").props("dense")
             ai_chip = ui.chip("AI PC", icon="memory").props("dense")
-            # No AI PC on the network yet: let the built-in fake AI PC answer the jobs (random defects).
-            mock_ai = ui.switch("Mock AI PC", value=bool(ctx.sim_ai and ctx.sim_ai.running),
-                                on_change=lambda e: ctx.set_mock_ai(e.value)) \
-                .props("dark dense color=orange").tooltip(
-                    "Fake AI PC inside this app: takes the AI jobs and writes FAKE results "
-                    "(random defects, model 'sim'). Switch off when the real AI PC is connected.")
+            with ai_chip:
+                ai_tip = ui.tooltip("")
+
+            disk_chip = ui.chip("", icon="storage", color="negative", text_color="white").props("dense")
 
         with ui.tabs().classes("w-full") as tabs:
             tab_run = ui.tab("Run", icon="play_circle")
@@ -215,6 +220,8 @@ def register_ui(ctx: Context) -> None:
             name = e.value if isinstance(e.value, str) else getattr(e.value, "props", {}).get("name")
             if name == "History":
                 refresh_history()
+            if name != "Settings":
+                lock_settings()
 
         with ui.tab_panels(tabs, value=tab_run, animated=False, on_change=on_tab_change).classes("w-full"):
             # ------------------------------------------------------- RUN
@@ -224,16 +231,15 @@ def register_ui(ctx: Context) -> None:
                     with ui.row().classes("w-full items-center gap-3"):
                         sn_input = ui.input("S/N (scan or type, Enter to start)").props(
                             "outlined dense autofocus clearable").classes("w-72 text-lg")
-                        manual = ui.switch("Manual mode")
-                        m_pn = ui.input("P/N").props("outlined dense").classes("w-40") \
-                            .bind_visibility_from(manual, "value")
+                        # simulated shopfloor: the operator types what it would answer
+                        m_pn = ui.input("P/N").props("outlined dense").classes("w-40")
                         m_len = ui.number("Length (mm)", min=1, max=1000, format="%.1f").props("outlined dense") \
-                            .classes("w-32").bind_visibility_from(manual, "value")
+                            .classes("w-32")
                         m_wid = ui.number("Width (mm)", min=1, max=1000, format="%.1f").props("outlined dense") \
-                            .classes("w-32").bind_visibility_from(manual, "value")
+                            .classes("w-32")
                         ui.space()
                         start_btn = ui.button("Start", icon="play_arrow", on_click=lambda: do_start()).classes("w-32")
-                        abort_btn = ui.button("Abort", icon="stop", color="negative", on_click=lambda: wf.request_abort())
+                        stop_btn = ui.button("Stop", icon="stop", color="negative", on_click=lambda: ask_stop())
                         reset_btn = ui.button("Reset", icon="restart_alt", color="warning",
                                               on_click=lambda: wf.request_reset())
                 # status + last board, one horizontal line
@@ -252,22 +258,54 @@ def register_ui(ctx: Context) -> None:
                     panels = {}
                     for side in ("TOP", "BOTTOM"):
                         with ui.card().classes(f"{IMAGE_AREA} p-2 gap-1"):
-                            panels[side] = {"title": ui.label(SIDE_LABEL[side]).classes("text-sm font-bold text-gray-600")}
+                            with ui.row().classes("w-full items-center"):
+                                title = ui.label(SIDE_LABEL[side]).classes("text-sm font-bold text-gray-600")
+                                ui.space()
+                                choice = ui.toggle(VIEWS, value="photos", on_change=lambda: refresh()).props("dense no-caps")
+                            choice.set_visibility(False)  # until there is an AI result
+                            panels[side] = {"title": title, "view": choice}
                             panels[side]["area"] = ui.scroll_area().classes("w-full grow")
+
+                def ask_stop() -> None:
+                    """The AI PC has not finished this board: ask before throwing the inspection away."""
+                    if not wf.snapshot().running:
+                        return
+                    run_id = wf.snapshot().run_id  # None: still at the shopfloor lookup
+
+                    def same_run() -> bool:
+                        now = wf.snapshot()
+                        return now.running and run_id in (None, now.run_id)
+
+                    def stop_board() -> None:
+                        if same_run():  # not the next board, if this one finished meanwhile
+                            wf.request_abort()
+                        dialog.close()
+
+                    with ui.dialog() as dialog, ui.card():
+                        ui.label("Stop this board?").classes("text-lg font-bold")
+                        ui.label("The AI PC has not finished yet. This board gets no result and its photos "
+                                 "are deleted.")
+                        ui.label("This does not stop the motion of the machine: use the HMI or the emergency "
+                                 "stop for that.").classes("text-red-700")
+                        with ui.row().classes("w-full justify-end"):
+                            ui.button("No", on_click=dialog.close).props("flat")
+                            ui.button("Yes, stop", color="negative", on_click=stop_board)
+                        ui.timer(0.5, lambda: None if same_run() else dialog.close())
+                    dialog.open()
 
                 def do_start() -> None:
                     sn = (sn_input.value or "").strip()
                     if not sn:
                         ui.notify("Enter the S/N first", type="warning")
                         return
-                    if manual.value:
-                        if not m_len.value or not m_wid.value:
-                            ui.notify("Manual mode: enter PCB length and width", type="warning")
-                            return
-                        wf.request_start(StartRequest(sn, float(m_len.value), float(m_wid.value),
-                                                      manual_pn=(m_pn.value or "").strip()))
-                    else:
+                    typed = (m_pn.value or "").strip(), m_len.value, m_wid.value
+                    if "shopfloor" not in wf.simulated or (cfg.sim and not any(typed)):  # --sim has demo boards
                         wf.request_start(StartRequest(sn))
+                    elif not all(typed):
+                        ui.notify("Simulated shopfloor: type P/N, length and width", type="warning")
+                        return
+                    else:
+                        wf.request_start(StartRequest(sn, float(m_len.value), float(m_wid.value), manual_pn=typed[0]))
                     sn_input.value = ""
 
                 sn_input.on("keydown.enter", do_start)
@@ -283,6 +321,7 @@ def register_ui(ctx: Context) -> None:
                     {"name": "m_no", "label": "M_NO", "field": "m_no", "sortable": True, "align": "left"},
                     {"name": "model", "label": "Model", "field": "model", "align": "left"},
                     {"name": "points", "label": "Points", "field": "points"},
+                    {"name": "simulated", "label": "Simulated", "field": "simulated", "sortable": True},
                     {"name": "status", "label": "Status", "field": "status", "sortable": True},
                     {"name": "result", "label": "Result", "field": "result", "sortable": True},
                 ]
@@ -292,8 +331,9 @@ def register_ui(ctx: Context) -> None:
                 def refresh_history() -> None:
                     table.rows = [
                         {"id": r.id, "created": r.created_at.strftime("%Y-%m-%d %H:%M:%S"), "sn": r.sn,
-                         "m_no": r.m_no, "model": r.model, "points": r.points_total, "status": r.status,
-                         "result": r.result or ""}
+                         "m_no": r.m_no, "model": r.model, "points": r.points_total, "status": status_text(r),
+                         "result": (r.result or "") + (" (random)" if r.result and r.mock_ai else ""),
+                         "simulated": r.simulated or ("AI PC" if r.mock_ai else "")}
                         for r in store.list_runs(limit=500, search=(search.value or "").strip())
                     ]
                     table.update()
@@ -305,22 +345,21 @@ def register_ui(ctx: Context) -> None:
                 with ui.row().classes("w-full gap-4 items-start"):
                     with ui.card().classes("w-80"):
                         ui.label("PLC").classes("font-bold")
-                        ui.label("Simulated" if cfg.sim else f"{cfg.plc.host}:{cfg.plc.port} (SLMP 3E)")
+                        dev_plc_kind = ui.label("")
                         dev_plc = ui.label("")
                     with ui.card().classes("w-80"):
                         ui.label("Cameras").classes("font-bold")
                         for cam in wf.cameras:
-                            ui.label(f"{cam.id} - {cam.side} ({'sim' if cfg.sim else 'real'})")
+                            ui.label(f"{cam.id} - {cam.side}")
+                        dev_cam_kind = ui.label("")
                         dev_cam = ui.label("")
                     with ui.card().classes("w-80"):
                         ui.label("AI PC").classes("font-bold")
-                        ui.label(f"Job API: http://<this-pc>:{cfg.ui.port}/api/ai/jobs/next").classes("text-xs")
+                        dev_ai_kind = ui.label("").classes("text-xs")
                         dev_ai = ui.label("")
-                        dev_queue = ui.label("")
                     with ui.card().classes("w-80"):
                         ui.label("Shopfloor").classes("font-bold")
-                        ui.label("Simulated" if cfg.sim else (cfg.shopfloor.url or "not configured")) \
-                            .classes("text-xs break-all")
+                        dev_sf_kind = ui.label("").classes("text-xs break-all")
                         sf_label = ui.label("")
 
                         def ping_shopfloor() -> None:
@@ -333,33 +372,165 @@ def register_ui(ctx: Context) -> None:
 
             # -------------------------------------------------- SETTINGS
             with ui.tab_panel(tab_set):
-                with ui.card().classes("w-96"):
-                    ui.label("Field of view (sent to the PLC with each job)").classes("font-bold")
-                    fov_x = ui.number("FOV X (mm)", value=store.get_float(SETTING_FOV_X, cfg.default_fov_x_mm),
-                                      min=1, max=500, format="%.2f").classes("w-full")
-                    fov_y = ui.number("FOV Y (mm)", value=store.get_float(SETTING_FOV_Y, cfg.default_fov_y_mm),
-                                      min=1, max=500, format="%.2f").classes("w-full")
+                unlocked = {"until": 0.0}  # per open page
 
-                    def save_fov() -> None:
-                        if wf.snapshot().run_id is not None:
-                            ui.notify("Cannot change FOV during a run", type="warning")
-                            return
-                        if not fov_x.value or not fov_y.value or fov_x.value <= 0 or fov_y.value <= 0:
-                            ui.notify("FOV must be > 0", type="warning")
-                            return
-                        store.set_setting(SETTING_FOV_X, float(fov_x.value))
-                        store.set_setting(SETTING_FOV_Y, float(fov_y.value))
-                        store.log(f"FOV changed to {fov_x.value} x {fov_y.value} mm", source="SETTINGS")
-                        ui.notify("FOV saved", type="positive")
+                def is_unlocked() -> bool:
+                    return time.monotonic() < unlocked["until"]
 
-                    ui.button("Save", icon="save", on_click=save_fov)
+                def touch() -> None:
+                    if is_unlocked():
+                        unlocked["until"] = time.monotonic() + ADMIN_IDLE_SEC
+
+                def show_saved() -> None:
+                    """Fields = what is stored (also throws away edits that were not saved)."""
+                    fov.value = store.get_float(SETTING_FOV_X, cfg.default_fov_x_mm)
+                    mode.value = ctx.mode
+                    for part, switch in sim_switches.items():
+                        switch.value = part in wf.simulated
+                    ai_wait.value = wf.ai_result_timeout
+
+                def lock_settings() -> None:
+                    if unlocked["until"]:
+                        unlocked["until"] = 0.0
+                        show_saved()
+
+                def unlock() -> None:
+                    show_saved()
+                    unlocked["until"] = time.monotonic() + ADMIN_IDLE_SEC
+
+                def ask_password() -> None:
+                    """Unlock; the first time (or after a reset) choose the password."""
+                    if not ctx.admin.is_set():
+                        choose_password("Choose the admin password")
+                        return
+                    with ui.dialog() as dialog, ui.card().classes("w-80"):
+                        ui.label("Admin password").classes("text-lg font-bold")
+                        pw = ui.input("Password", password=True).props("autofocus").classes("w-full")
+
+                        def check() -> None:
+                            if ctx.admin.check(pw.value or ""):
+                                dialog.close()
+                                unlock()
+                                return
+                            pw.value = ""
+                            store.log("Settings: wrong admin password", level="WARN", source="SETTINGS")
+                            wait = ctx.admin.wait_sec()
+                            ui.notify(f"Too many wrong passwords: wait {wait:.0f} s" if wait else "Wrong password",
+                                      type="negative")
+
+                        pw.on("keydown.enter", check)
+                        with ui.row().classes("w-full justify-end"):
+                            ui.button("Cancel", on_click=dialog.close).props("flat")
+                            ui.button("OK", on_click=check)
+                    dialog.open()
+
+                def choose_password(title: str) -> None:
+                    first = not ctx.admin.is_set()
+                    with ui.dialog() as dialog, ui.card().classes("w-80"):
+                        ui.label(title).classes("text-lg font-bold")
+                        pw1 = ui.input("New password", password=True).props("autofocus").classes("w-full")
+                        pw2 = ui.input("Repeat", password=True).classes("w-full")
+
+                        def store_password() -> None:
+                            # set meanwhile on another screen, or locked again: not allowed any more
+                            if ctx.admin.is_set() if first else not is_unlocked():
+                                dialog.close()
+                                ui.notify("Not changed: unlock again", type="warning")
+                            elif len(pw1.value or "") < MIN_LENGTH:
+                                ui.notify(f"At least {MIN_LENGTH} characters", type="warning")
+                            elif pw1.value != pw2.value:
+                                ui.notify("The two passwords differ", type="warning")
+                            else:
+                                ctx.admin.set_password(pw1.value)
+                                store.log("Settings: admin password changed", source="SETTINGS")
+                                dialog.close()
+                                ui.notify("Password saved", type="positive")
+                                unlock()
+
+                        pw2.on("keydown.enter", store_password)
+                        with ui.row().classes("w-full justify-end"):
+                            ui.button("Cancel", on_click=dialog.close).props("flat")
+                            ui.button("OK", on_click=store_password)
+                    dialog.open()
+
+                def save_settings() -> None:
+                    if not is_unlocked():
+                        ui.notify("Unlock the settings first", type="warning")
+                        return
+                    if not fov.value or fov.value < 1 or fov.value != int(fov.value):
+                        ui.notify("FOV must be a whole number of mm", type="warning")
+                        return
+                    if not ai_wait.value or ai_wait.value < 10:
+                        ui.notify("AI wait time: at least 10 s", type="warning")
+                        return
+                    old = {SETTING_FOV_X: store.get_float(SETTING_FOV_X, cfg.default_fov_x_mm),
+                           SETTING_FOV_Y: store.get_float(SETTING_FOV_Y, cfg.default_fov_y_mm),
+                           SETTING_AI_TIMEOUT: wf.ai_result_timeout}
+                    new = {SETTING_FOV_X: float(fov.value), SETTING_FOV_Y: float(fov.value),
+                           SETTING_AI_TIMEOUT: float(ai_wait.value)}
+                    chosen = frozenset(part for part, switch in sim_switches.items() if switch.value)
+                    sims_before, plc_fov = wf.simulated, wf.snapshot().plc_fov
+                    before = f"{ctx.mode} [{names(wf.simulated)}]"
+                    if not ctx.set_mode(mode.value, chosen):  # refused while a board is running
+                        ui.notify("Cannot change settings while a board is running", type="warning")
+                        return
+                    for key, value in new.items():
+                        store.set_setting(key, value)
+                        if old[key] != value:
+                            store.log(f"Settings: {key} {old[key]} -> {value}", source="SETTINGS")
+                    after = f"{ctx.mode} [{names(chosen if ctx.mode == 'manual' else ())}]"
+                    if after != before:
+                        store.log(f"Settings: mode {before} -> {after}", source="SETTINGS")
+                    if ctx.mode == "auto":
+                        for switch in sim_switches.values():
+                            switch.value = False
+                    fov_changed = old[SETTING_FOV_X] != new[SETTING_FOV_X]
+                    if fov_goes_to_plc(sims_before, chosen if ctx.mode == "manual" else (), fov_changed, plc_fov):
+                        wf.request_send_fov()
+                    touch()
+                    ui.notify("Settings saved", type="positive")
+
+                with ui.row().classes("items-center gap-3"):
+                    unlock_btn = ui.button("Unlock", icon="lock", on_click=ask_password)
+                    lock_btn = ui.button("Lock", icon="lock_open", color="positive", on_click=lock_settings)
+                    pw_btn = ui.button("Change password", on_click=lambda: choose_password("New admin password")) \
+                        .props("flat")
+                    lock_label = ui.label("Locked while a board is running").classes("text-orange-600 font-bold")
+                with ui.card().classes("w-[36rem] mt-2"):
+                    ui.label("Mode").classes("font-bold")
+                    mode = ui.toggle({"auto": "Auto", "manual": "Manual"}, on_change=touch).props("no-caps")
+                    ui.label("Auto: production, every device is real.").classes("text-xs text-gray-500") \
+                        .bind_visibility_from(mode, "value", value="auto")
+                    with ui.column().classes("gap-0").bind_visibility_from(mode, "value", value="manual"):
+                        ui.label("Manual: for trying things out. Choose what is simulated; the rest is real.") \
+                            .classes("text-xs text-gray-500")
+                        sim_switches = {
+                            part: ui.switch(text, on_change=touch).props("color=orange") for part, text in {
+                                "ai": "Simulate AI PC (random OK / NG)",
+                                "shopfloor": "Simulate shopfloor (type P/N and board size in Run)",
+                                "plc": "Simulate PLC (the machine does not move)",
+                                "camera": "Simulate camera (fake photos)"}.items()}
+                        fake_note = ui.label("Fake photos then go to the real AI PC and stay in its photo folder.") \
+                            .classes("text-xs text-orange-600")
+                    ui.label("Field of view").classes("font-bold mt-2")
+                    fov = ui.number("FOV (mm), X and Y", min=1, max=500, step=1, format="%.0f",
+                                    on_change=touch).classes("w-60")
+                    fov_plc = ui.label("").classes("text-xs")
+                    ui.label("AI PC").classes("font-bold mt-2")
+                    ai_wait = ui.number("Max wait for the AI result (s)", min=10, max=3600, step=10, format="%.0f",
+                                        on_change=touch).classes("w-60")
+                    save_btn = ui.button("Save", icon="save", on_click=save_settings)
+                    show_saved()
                 with ui.card().classes("w-[36rem] mt-4"):
                     ui.label("Machine configuration (config.yaml, restart to apply)").classes("font-bold")
                     for k, v in [
                         ("Machine", cfg.machine_id), ("Data folder", str(cfg.data_dir)),
-                        ("PLC", "simulated" if cfg.sim else f"{cfg.plc.host}:{cfg.plc.port}"),
-                        ("Shopfloor", "simulated" if cfg.sim else cfg.shopfloor.url),
-                        ("AI shared folder", cfg.ai.shared_images_root or "-"),
+                        ("PLC", f"{cfg.plc.host}:{cfg.plc.port}"),
+                        ("Shopfloor", cfg.shopfloor.url),
+                        ("AI PC", cfg.ai.base_url), ("Images folder", str(cfg.images_dir)),
+                        ("AI results folder", str(cfg.results_dir)),
+                        ("Simulated AI folders", f"{ctx.images.mock_images_dir.name}, {ctx.images.mock_results_dir.name}"
+                         f"  (in {ctx.images.mock_results_dir.parent})"),
                         ("Web / API port", str(cfg.ui.port)),
                     ]:
                         with ui.row().classes("gap-2 text-sm"):
@@ -373,8 +544,7 @@ def register_ui(ctx: Context) -> None:
             run = store.get_run(run_id)
             if run is None:
                 return
-            job = store.get_ai_job_for_run(run_id)
-            imgs = store.list_images(run_id)
+            imgs = store.current_images(run_id)
             with ui.dialog() as dialog, ui.card().classes("w-[95vw] max-w-none"):
                 with ui.row().classes("w-full"):
                     ui.label(run.run_code).classes("text-lg font-bold")
@@ -382,26 +552,69 @@ def register_ui(ctx: Context) -> None:
                     ui.button(icon="close", on_click=dialog.close).props("flat round")
                 with ui.row().classes("w-full no-wrap items-start gap-4"):
                     with ui.column().classes("w-80 shrink-0"):
-                        run_summary(run, job.status if job else None)
+                        run_summary(run)
                     with ui.column().classes("grow"):
-                        pass  # AI result images (stitched/detected) not shown for now - see ai_result_panel()
-                        image_grid(imgs, "TOP")
-                        image_grid(imgs, "BOTTOM")
+                        if run.result_dir:
+                            for kind in ("binary_overlay", "original"):
+                                ui.label(VIEWS[kind]).classes("text-sm font-bold text-gray-600")
+                                with ui.grid(columns=2).classes("w-full gap-2"):
+                                    for side in ("TOP", "BOTTOM"):
+                                        with ui.column().classes("gap-0"):
+                                            ui.label(SIDE_LABEL[side]).classes("text-xs text-gray-500")
+                                            mosaic_view(run, ctx.images, side, kind)
+                        if len(imgs) < store.count_images(run_id):
+                            ui.label("This board was inspected again: its camera photos were replaced.") \
+                                .classes("text-orange-600 text-sm")
+                        else:
+                            image_grid(imgs, "TOP")
+                            image_grid(imgs, "BOTTOM")
             dialog.open()
 
         def refresh() -> None:
             s = wf.snapshot()
-            state_badge.text = s.state.value
-            state_badge.props(f"color={STATE_COLOR.get(s.state, 'grey')}")
-            plc_chip.props(f"color={'positive' if s.plc_connected else 'negative'} text-color=white")
-            cam_chip.props(f"color={'positive' if s.cameras_ready else 'negative'} text-color=white")
-            ai_chip.props(f"color={'positive' if ctx.presence.online() else 'grey'} text-color=white")
-            mock_on = bool(ctx.sim_ai and ctx.sim_ai.running)
-            if mock_ai.value != mock_on:  # switched in another browser tab
-                mock_ai.set_value(mock_on)
-            ai_chip.text = "AI PC (MOCK)" if mock_on else "AI PC"
+            # one word for the operator; the exact step is in the line below the S/N box
+            state_badge.text = "RUNNING" if s.running else s.state.value
+            state_badge.props(f"color={'primary' if s.running else STATE_COLOR.get(s.state, 'grey')}")
+            sims = s.simulated
+            for chip, part, text, ok in ((plc_chip, "plc", "PLC", s.plc_connected),
+                                         (cam_chip, "camera", "Cameras", s.cameras_ready),
+                                         (ai_chip, "ai", "AI PC", s.ai_online)):
+                color = "negative" if not ok and part != "ai" else "orange" if part in sims else \
+                    "positive" if ok else "negative"
+                chip.props(f"color={color} text-color=white")
+                chip.text = f"{text} (SIM)" if part in sims else text
+            mode_badge.text = "AUTO" if ctx.mode == "auto" else \
+                "MANUAL" + (f" - simulated: {names(sims)}" if sims else " - all devices real")
+            mode_badge.props(f"color={'orange' if sims else 'positive' if ctx.mode == 'auto' else 'grey'}")
+            for field in (m_pn, m_len, m_wid):
+                field.set_visibility("shopfloor" in sims)
+            fake_note.set_visibility(bool(sim_switches["camera"].value and not sim_switches["ai"].value))
+            ai_tip.text = s.ai_text
 
-            state_label.text = s.state_text
+            free_gb = shutil.disk_usage(cfg.images_dir).free / 1e9
+            disk_chip.text = f"Disk: {free_gb:.0f} GB free"
+            disk_chip.set_visibility(free_gb < cfg.min_free_gb)
+
+            # settings: admin only, and never from S/N entry until the AI result
+            if unlocked["until"] and not is_unlocked():
+                lock_settings()
+            admin = is_unlocked()
+            for control in (fov, ai_wait, save_btn):
+                control.set_enabled(admin and not s.running)
+            mode.set_enabled(admin and not s.running and not ctx.fixed_mode)
+            for part, switch in sim_switches.items():
+                switch.set_enabled(admin and not s.running and (not ctx.fixed_mode or part == "ai"))
+            unlock_btn.set_visibility(not admin)
+            lock_btn.set_visibility(admin)
+            pw_btn.set_visibility(admin)
+            lock_label.set_visibility(s.running)
+            saved_fov = store.get_float(SETTING_FOV_X, cfg.default_fov_x_mm)
+            same = s.plc_fov == saved_fov
+            fov_plc.text = "PLC: not read yet" if s.plc_fov is None else \
+                f"PLC has {s.plc_fov:g} mm" + ("" if same else f", saved here: {saved_fov:g} mm. Save sends it to the PLC.")
+            fov_plc.classes(replace="text-xs " + ("text-gray-500" if same else "text-orange-600 font-bold"))
+
+            state_label.text = f"RUNNING - {s.state_text}" if s.running else s.state_text
             msg_label.text = s.message
             progress.value = (s.points_done / s.points_total) if (s.run_id and s.points_total) else 0
             point_label.text = (f"Point {s.points_done}/{s.points_total}"
@@ -410,9 +623,8 @@ def register_ui(ctx: Context) -> None:
             error_label.text = s.error
             idle = s.state == State.IDLE
             start_btn.set_enabled(idle)
-            queue = store.ai_queue_counts()
-            waiting_ai = queue.get("PENDING", 0) + queue.get("IN_PROGRESS", 0)
-            abort_btn.set_enabled(s.run_id is not None or waiting_ai > 0)  # capture, or waiting for AI
+            stop_btn.set_enabled(s.running)  # from Start until the AI result is there
+            stop_btn.props(f"color={'negative' if s.running else 'grey'}")
             reset_btn.set_visibility(s.state == State.ERROR)
 
             # devices tab
@@ -422,13 +634,11 @@ def register_ui(ctx: Context) -> None:
             dev_plc.text = f"{'CONNECTED' if s.plc_connected else 'DISCONNECTED'} - {s.state.value}" \
                 + (f" - D1800: {link_txt}" if link_txt else "")
             dev_cam.text = "ready" if s.cameras_ready else "NOT ready"
-            if ctx.presence.last_seen:
-                ago = time.time() - ctx.presence.last_seen
-                dev_ai.text = f"{'online' if ctx.presence.online() else 'offline'} - {ctx.presence.worker}, " \
-                              f"last poll {ago:.0f} s ago"
-            else:
-                dev_ai.text = "never connected"
-            dev_queue.text = "Jobs: " + (", ".join(f"{k} {v}" for k, v in store.ai_queue_counts().items()) or "none")
+            dev_ai.text = f"{'online' if s.ai_online else 'OFFLINE'} - {s.ai_text}"
+            dev_plc_kind.text = "Simulated" if "plc" in sims else f"{cfg.plc.host}:{cfg.plc.port} (SLMP 3E)"
+            dev_cam_kind.text = "Simulated" if "camera" in sims else "Real cameras"
+            dev_ai_kind.text = "Simulated" if "ai" in sims else cfg.ai.base_url
+            dev_sf_kind.text = "Simulated" if "shopfloor" in sims else (cfg.shopfloor.url or "not configured")
             new = [e for e in s.events if e not in shown_events]
             for e in new:
                 log_view.push(e)
@@ -442,23 +652,27 @@ def register_ui(ctx: Context) -> None:
             run = store.get_run(run_id)
             if run is None:
                 return
-            job = store.get_ai_job_for_run(run_id)
             n_images = store.count_images(run_id)
-            key = (run_id, n_images, run.status, run.result, job.status if job else None)
+            views = tuple(p["view"].value for p in panels.values())
+            key = (run_id, n_images, run.status, run.result, views)
             if key == view["key"]:
                 return
             view["key"] = key
             summary_card.clear()
             with summary_card:
-                run_summary_bar(run, job.status if job else None)
-            imgs = store.list_images(run_id)
-            # AI result images (stitched/detected) are not shown for now - see ai_result_panel()
+                run_summary_bar(run)
+            imgs = store.current_images(run_id)
             for side, panel in panels.items():
                 n = sum(1 for i in imgs if i.side == side)
                 panel["title"].text = f"{SIDE_LABEL[side]}  ({n})"
+                panel["view"].set_visibility(bool(run.result_dir))
+                kind = panel["view"].value if run.result_dir else "photos"
                 panel["area"].clear()
                 with panel["area"]:
-                    image_grid(imgs, side, with_title=False)
+                    if kind == "photos":
+                        image_grid(imgs, side, with_title=False)
+                    else:
+                        mosaic_view(run, ctx.images, side, kind)
 
         ui.timer(0.3, refresh)
         # keep the S/N box focused for barcode scanners

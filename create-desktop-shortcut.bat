@@ -1,5 +1,5 @@
 @echo off
-rem Creates the "NTUST AOI" icon on this user's Desktop (real machine: same as AOI.bat).
+rem Creates the "NTUST AOI" icon on this user's Desktop (same as AOI.bat; real or simulated devices are chosen in Settings).
 rem Run once per PC / user, after setup.bat. Safe to run again (it just overwrites the icon).
 cd /d "%~dp0"
 if not exist ".venv\Scripts\pythonw.exe" (
@@ -15,7 +15,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$s.Arguments = '-m aoi';" ^
   "$s.WorkingDirectory = $app;" ^
   "$s.IconLocation = (Join-Path $app 'assets\aoi.ico') + ',0';" ^
-  "$s.Description = 'NTUST AOI inspection app (real PLC + cameras)';" ^
+  "$s.Description = 'NTUST AOI inspection app (Auto or Manual: see Settings)';" ^
   "$s.Save();" ^
   "Write-Host ('Created: ' + (Join-Path $desk 'NTUST AOI.lnk'))"
 if errorlevel 1 (

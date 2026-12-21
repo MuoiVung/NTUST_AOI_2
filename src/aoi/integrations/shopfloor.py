@@ -78,6 +78,16 @@ class HttpShopfloor:
             return False
 
 
+class TypedShopfloor:
+    """Simulated shopfloor of the real app (Manual): the operator types P/N and board size, nothing is invented."""
+
+    def lookup(self, sn: str) -> ProductInfo:
+        raise ShopfloorError("simulated: type P/N, length and width")
+
+    def ping(self) -> bool:
+        return True
+
+
 class SimShopfloor:
     """Same rules as the old shopfloor simulator."""
 

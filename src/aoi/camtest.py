@@ -8,9 +8,9 @@
                                            to its settings_file in config.yaml (camera_settings/*.cset)
 
 Pictures are saved exactly like a real inspection (storage.py):
-    <images_dir>\\{P/N}_{S/N}\\{P/N}_{S/N}_F\\{S/N}_r1c1.png   (TOP)
-    <images_dir>\\{P/N}_{S/N}\\{P/N}_{S/N}_B\\{S/N}_r1c1.png   (BOTTOM)
-A new folder ({P/N}_{S/N}_2, _3 ...) is made each time. Nothing goes into the database.
+    <images_dir>\\{P/N}_{S/N}_T\\{S/N}_r1c1.png   (TOP)
+    <images_dir>\\{P/N}_{S/N}_B\\{S/N}_r1c1.png   (BOTTOM)
+The same P/N + S/N again goes to _T_2 / _B_2, _3 ... Nothing goes into the database.
 Close IDS peak Cockpit first.
 """
 
@@ -64,9 +64,11 @@ def main() -> int:
                 print(f"{c.id} {c.side}: ERROR {exc}")
         return 1 if failed else 0
 
-    images = ImageStore(cfg.images_dir, cfg.data_dir / "thumbs", cfg.ai.shared_images_root, cfg.thumbnail_px)
-    folder = images.run_folder(args.pn, args.sn)
+    images = ImageStore(cfg.images_dir, cfg.results_dir, cfg.data_dir / "thumbs", cfg.thumbnail_px)
     base = images.board_base(args.pn, args.sn)
+    no = 1
+    while images.round_photos(base, no):
+        no += 1
     failed = 0
     for cam_cfg in cfg.cameras:
         cam = make_camera(cam_cfg)
@@ -77,7 +79,7 @@ def main() -> int:
             print(f"  open      {time.perf_counter() - t:5.2f} s")
             for r in range(args.rows):
                 for c in range(args.cols):
-                    path = images.abs_image(images.image_rel_path(folder, base, args.sn, cam_cfg.side, r, c))
+                    path = images.abs_image(images.image_rel_path(base, args.sn, cam_cfg.side, r, c, no))
                     t = time.perf_counter()
                     w, h = cam.capture(path)
                     mb = path.stat().st_size / 1e6
@@ -87,7 +89,7 @@ def main() -> int:
             print(f"  ERROR: {exc}")
         finally:
             cam.close()
-    print(f"\nFolder: {images.images_dir / folder}" if failed < len(cfg.cameras) else "")
+    print(f"\nFolders: {images.images_dir / images.photo_folder(base, 'T', no)} and _B" if failed < len(cfg.cameras) else "")
     return 1 if failed else 0
 
 

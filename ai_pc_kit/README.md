@@ -1,3 +1,6 @@
+> **OBSOLETE since 2026-12-21.** The app now calls the AI team's `windows_ipc` API (`src/aoi/integrations/ai_pc.py`).
+> This kit no longer works with the app.
+
 # AI PC kit
 
 Copy this folder to the AI PC. One board = one job.

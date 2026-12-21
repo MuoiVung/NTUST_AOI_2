@@ -26,7 +26,7 @@ from sqlalchemy import (
     select,
     text,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column, relationship, sessionmaker
 
 
 class Base(DeclarativeBase):
@@ -47,14 +47,22 @@ class Run(Base):
     fov_x_mm: Mapped[float] = mapped_column(Float)
     fov_y_mm: Mapped[float] = mapped_column(Float)
     manual: Mapped[bool] = mapped_column(Boolean, default=False)
-    # RUNNING -> CAPTURED -> AI_PENDING -> DONE ; or ERROR / ABORTED
+    # RUNNING -> AI_PENDING (photos done, waiting for the AI PC) -> DONE ; or ERROR / ABORTED
     status: Mapped[str] = mapped_column(String(20), default="RUNNING", index=True)
     result: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # OK / NG
     points_total: Mapped[int] = mapped_column(Integer, default=0)
-    folder: Mapped[str] = mapped_column(String(512), default="")  # relative to images dir
+    folder: Mapped[str] = mapped_column(String(512), default="")  # {P/N}_{S/N}; photos in <folder>_T and _B (_T_2 ... for repeats)
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    result_dir: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)  # {P/N}/{inspection_id} in results_dir (mock: ~mock/...)
+    result_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)        # copy of result.json
+    inspection_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)  # {S/N}, repeat: {S/N}_2 ...
+    barcode_mode: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # scan | test
+    mock_ai: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)         # verdict is random, not real
+    simulated: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)     # "AI PC, camera"; "" = all real
+    grid_x: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)           # columns / rows per side
+    grid_y: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     images: Mapped[list["Image"]] = relationship(back_populates="run", order_by="Image.id")
 
@@ -68,7 +76,7 @@ class Image(Base):
     point_index: Mapped[int] = mapped_column(Integer)
     row: Mapped[int] = mapped_column(Integer)
     col: Mapped[int] = mapped_column(Integer)
-    rel_path: Mapped[str] = mapped_column(String(512))
+    rel_path: Mapped[str] = mapped_column(String(512), index=True)
     thumb_rel_path: Mapped[str] = mapped_column(String(512), default="")
     width: Mapped[int] = mapped_column(Integer, default=0)
     height: Mapped[int] = mapped_column(Integer, default=0)
@@ -81,23 +89,6 @@ class Image(Base):
     @property
     def defects(self) -> list[dict[str, Any]]:
         return json.loads(self.defects_json or "[]")
-
-
-class AiJob(Base):
-    __tablename__ = "ai_jobs"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"), unique=True)
-    # PENDING -> IN_PROGRESS -> DONE ; FAILED ; CANCELLED (operator pressed Abort while waiting for AI)
-    status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True)
-    folder_path: Mapped[str] = mapped_column(String(512))
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
-    taken_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    worker: Mapped[str] = mapped_column(String(64), default="")
-    model_version: Mapped[str] = mapped_column(String(64), default="")
-    attempts: Mapped[int] = mapped_column(Integer, default=0)
-    result_json: Mapped[str] = mapped_column(Text, default="")
 
 
 class Setting(Base):
@@ -155,6 +146,7 @@ class Store:
                     if col.server_default is not None:
                         ddl += f" DEFAULT '{col.server_default.arg}'"
                     conn.execute(text(ddl))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_images_rel_path ON images (rel_path)"))
 
     @contextmanager
     def session(self) -> Iterator[Session]:
@@ -198,9 +190,14 @@ class Store:
             for k, v in fields.items():
                 setattr(run, k, v)
 
-    def run_code_exists(self, run_code: str) -> bool:
+    def free_run_code(self, base: str) -> str:
+        """{P/N}_{S/N}, then ..._2, _3 when the same board is inspected again."""
         with self.session() as s:
-            return s.scalar(select(func.count(Run.id)).where(Run.run_code == run_code)) > 0
+            code, n = base, 1
+            while s.scalar(select(func.count(Run.id)).where(Run.run_code == code)):
+                n += 1
+                code = f"{base}_{n}"
+            return code
 
     def get_run(self, run_id: int) -> Optional[Run]:
         with self.session() as s:
@@ -215,9 +212,9 @@ class Store:
             return list(s.scalars(q))
 
     def mark_unfinished_runs_aborted(self) -> int:
-        """Called at start-up: runs left RUNNING by a crash/power loss."""
+        """Called at start-up: runs left unfinished by a crash, power loss or closing."""
         with self.session() as s:
-            runs = list(s.scalars(select(Run).where(Run.status == "RUNNING")))
+            runs = list(s.scalars(select(Run).where(Run.status.in_(("RUNNING", "AI_PENDING")))))
             for r in runs:
                 r.status = "ABORTED"
                 r.error = (r.error + " | " if r.error else "") + "app restarted during run"
@@ -244,107 +241,48 @@ class Store:
         with self.session() as s:
             return s.scalar(select(func.count(Image.id)).where(Image.run_id == run_id)) or 0
 
-    # ---------------- AI jobs ----------------
-    def create_ai_job(self, run_id: int, folder_path: str) -> AiJob:
+    def current_images(self, run_id: int) -> list[Image]:
+        """Images of a run whose file is still the one of that run.
+
+        A stopped inspection has no result: its photos are replaced when the board is run again."""
+        newer = aliased(Image)
         with self.session() as s:
-            job = AiJob(run_id=run_id, folder_path=folder_path)
-            s.add(job)
-            s.flush()
-            return job
+            return list(s.scalars(select(Image).where(
+                Image.run_id == run_id,
+                ~select(newer.id).where(newer.rel_path == Image.rel_path, newer.id > Image.id).exists(),
+            ).order_by(Image.id)))
 
-    def take_next_ai_job(self, worker: str, job_timeout_sec: float) -> Optional[AiJob]:
-        """Atomically hand the oldest pending job to an AI worker."""
+    def is_unfinished_round(self, folder: str, inspection_id: str) -> bool:
+        """True = the photos of this round were taken by this app and never got a result."""
         with self.session() as s:
-            # Requeue jobs whose worker went silent.
-            now = datetime.now()
-            for job in s.scalars(select(AiJob).where(AiJob.status == "IN_PROGRESS")):
-                if job.taken_at and (now - job.taken_at).total_seconds() > job_timeout_sec:
-                    job.status = "PENDING"
-            s.flush()
-            job = s.scalars(
-                select(AiJob).where(AiJob.status == "PENDING").order_by(AiJob.id).limit(1)
-            ).first()
-            if job is None:
-                return None
-            job.status = "IN_PROGRESS"
-            job.taken_at = now
-            job.worker = worker
-            job.attempts += 1
-            return job
+            results = list(s.scalars(select(Run.result).where(
+                Run.folder == folder, Run.inspection_id == inspection_id)))
+        return bool(results) and not any(results)
 
-    def get_ai_job(self, job_id: int) -> Optional[AiJob]:
+    def forget_round_images(self, folder: str, inspection_id: str) -> list[str]:
+        """The photo files of a round without a result were deleted: remove their rows, return the thumbnails."""
         with self.session() as s:
-            return s.get(AiJob, job_id)
+            rows = list(s.scalars(select(Image).join(Run, Run.id == Image.run_id).where(
+                Run.folder == folder, Run.inspection_id == inspection_id, Run.result.is_(None))))
+            thumbs = [i.thumb_rel_path for i in rows if i.thumb_rel_path]
+            for i in rows:
+                s.delete(i)
+        return thumbs
 
-    def get_ai_job_for_run(self, run_id: int) -> Optional[AiJob]:
+    # ---------------- AI result ----------------
+    def save_ai_result(self, run_id: int, result: str, result_dir: str, raw: dict[str, Any],
+                       labels: dict[int, str]) -> None:
+        """Board verdict + OK/NG per photo (labels: image id -> OK/NG) in one transaction; closes the run."""
         with self.session() as s:
-            return s.scalars(select(AiJob).where(AiJob.run_id == run_id)).first()
-
-    def finish_ai_job(self, job_id: int, result: str, model_version: str, raw: dict[str, Any],
-                      patch_defects: dict[tuple[str, str], list]) -> Optional[Run]:
-        """Store the board verdict from result.json and close the run.
-
-        patch_defects: {("F"|"B", "250052892_r2c3.png"): [defect, ...]} -> those patches are NG,
-        the other patches OK.
-        """
-        with self.session() as s:
-            job = s.get(AiJob, job_id)
-            if job is None:
-                return None
-            job.status = "DONE"
-            job.finished_at = datetime.now()
-            job.model_version = model_version
-            job.result_json = json.dumps(raw, ensure_ascii=False)
-
-            for img in s.scalars(select(Image).where(Image.run_id == job.run_id)):
-                parts = img.rel_path.split("/")
-                defects = patch_defects.get((parts[-2].rsplit("_", 1)[-1], parts[-1]), [])
-                img.result = "NG" if defects else "OK"
-                img.defects_json = json.dumps(defects, ensure_ascii=False)
-
-            run = s.get(Run, job.run_id)
+            for img in s.scalars(select(Image).where(Image.run_id == run_id)):
+                img.result = labels.get(img.id)
+            run = s.get(Run, run_id)
             if run is not None:
                 run.result = result
+                run.result_dir = result_dir
+                run.result_json = json.dumps(raw, ensure_ascii=False)
                 run.status = "DONE"
                 run.finished_at = datetime.now()
-            return run
-
-    def cancel_waiting_ai_jobs(self) -> list[int]:
-        """Abort while a board waits for the AI: cancel its job (PENDING / IN_PROGRESS), run -> ABORTED.
-
-        Returns the run ids. A worker that still answers later gets 409 (api.py)."""
-        with self.session() as s:
-            run_ids = []
-            now = datetime.now()
-            for job in s.scalars(select(AiJob).where(AiJob.status.in_(("PENDING", "IN_PROGRESS")))):
-                job.status = "CANCELLED"
-                job.finished_at = now
-                run = s.get(Run, job.run_id)
-                if run is not None and run.status == "AI_PENDING":
-                    run.status = "ABORTED"
-                    run.error = "AI check aborted by operator"
-                    run.finished_at = now
-                run_ids.append(job.run_id)
-            return run_ids
-
-    def fail_ai_job(self, job_id: int, message: str) -> None:
-        with self.session() as s:
-            job = s.get(AiJob, job_id)
-            if job is None or job.status == "CANCELLED":
-                return
-            job.status = "FAILED"
-            job.finished_at = datetime.now()
-            job.result_json = json.dumps({"error": message}, ensure_ascii=False)
-            run = s.get(Run, job.run_id)
-            if run is not None:
-                run.status = "ERROR"
-                run.error = f"AI: {message}"
-                run.finished_at = datetime.now()
-
-    def ai_queue_counts(self) -> dict[str, int]:
-        with self.session() as s:
-            rows = s.execute(select(AiJob.status, func.count(AiJob.id)).group_by(AiJob.status)).all()
-            return {status: n for status, n in rows}
 
     # ---------------- event log ----------------
     def log(self, message: str, level: str = "INFO", source: str = "APP", run_id: int | None = None) -> None:

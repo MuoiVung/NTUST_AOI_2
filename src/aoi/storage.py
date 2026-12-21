@@ -1,43 +1,43 @@
 r"""Folder layout agreed with the AI team. ALL folder/file naming lives here.
 
-    <images_dir>\                               shared to the AI PC, e.g. \\AOI-PC\AIPC_IPC_Testing\aoi_images
-        {P/N}_{S/N}\                            one board = one AI job   (folder_path sent to the AI PC)
-            {P/N}_{S/N}_F\{S/N}_r1c1.png ...    front side patches  (row/col start at 1)
-            {P/N}_{S/N}_B\{S/N}_r1c1.png ...    back side patches
-            {P/N}_{S/N}_RESULT\                 written by the AI PC, always these 5 files:
-                {P/N}_{S/N}_result.json
-                {P/N}_{S/N}_F_stitched.png      whole front side, patches stitched together
-                {P/N}_{S/N}_B_stitched.png
-                {P/N}_{S/N}_F_detected.png      stitched + defects marked
-                {P/N}_{S/N}_B_detected.png
-        {P/N}_{S/N}_2\                          same board inspected again (sub-folders keep {P/N}_{S/N}_F ...)
+    <images_dir>\                               "data" of the AI team, shared to the AI PC
+        {P/N}_{S/N}_T\{S/N}_r1c1.png ...        TOP photos  (row/col start at 1)
+        {P/N}_{S/N}_B\{S/N}_r1c1.png ...        BOTTOM photos, same file names
+        {P/N}_{S/N}_T_2\  {P/N}_{S/N}_B_2\      same board inspected again (round 2), then _3 ...
+    <results_dir>\                              "done" of the AI team, WRITTEN BY THE AI PC, the app only reads:
+        {P/N}\{inspection ID}\                  {S/N}, then {S/N}_2, {S/N}_3 ...
+            result.json                         verdict per photo and for the board
+            board_T_original_mosaic.jpg         4 stitched images, named in result.json "mosaics"
+            board_T_binary_overlay_mosaic.jpg   (binary_overlay = defects marked)
+            board_B_original_mosaic.jpg
+            board_B_binary_overlay_mosaic.jpg
 
-Example: board14_test0629_512_250052892\board14_test0629_512_250052892_F\250052892_r1c1.png
+Layout of the AI team's windows_ipc v3 (2026-12-21, their board_names.py). The AI PC gives out the inspection ID
+in mode scan; the photos must go to the folders of that round.
+
+Simulated AI PC: same names in two folders of its own, beside the real ones: mock_aoi_images and mock_done. The real
+AI PC never sees them. In the DB their paths start with "~mock/".
 
 Thumbnails for the UI go to <data_dir>\thumbs so the AI PC only sees real images.
 """
 
 from __future__ import annotations
 
-import os
+import json
 import re
 from pathlib import Path, PurePosixPath
-from typing import Callable
+from typing import Any
 
 from PIL import Image
 
 IMAGE_EXT = ".png"
-SIDE_SUFFIX = {"TOP": "F", "BOTTOM": "B"}  # camera side (config.yaml) -> folder suffix
-RESULT_SUFFIX = "RESULT"
-# PROVISIONAL - the AI team will give the final result file names/format; change them here only.
-# key -> file name pattern inside {base}_RESULT ({base} = {P/N}_{S/N})
-RESULT_FILES = {
-    "json": "{base}_result.json",
-    "F_stitched": "{base}_F_stitched.png",
-    "B_stitched": "{base}_B_stitched.png",
-    "F_detected": "{base}_F_detected.png",
-    "B_detected": "{base}_B_detected.png",
-}
+SIDE_SUFFIX = {"TOP": "T", "BOTTOM": "B"}  # camera side (config.yaml) -> folder suffix
+RESULT_JSON = "result.json"
+MOCK = "~mock/"  # no P/N can start like this, see safe()
+MOSAICS = ("T_original", "T_binary_overlay", "B_original", "B_binary_overlay")
+
+# round 2 and up; "unknown_2" is a name the AI PC gives to an unreadable code, not a round
+_ROUND = re.compile(r"(?!unknown_)(.+)_([2-9]|[1-9][0-9]+)")
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -48,51 +48,109 @@ def safe(name: str, fallback: str = "UNKNOWN") -> str:
 
 
 class ImageStore:
-    def __init__(self, images_dir: Path, thumbs_dir: Path, shared_images_root: str = "", thumbnail_px: int = 360):
+    def __init__(self, images_dir: Path, results_dir: Path, thumbs_dir: Path, thumbnail_px: int = 360):
         self.images_dir = images_dir
+        self.results_dir = results_dir
+        self.mock_images_dir = images_dir.with_name(f"mock_{images_dir.name}")
+        self.mock_results_dir = results_dir.with_name(f"mock_{results_dir.name}")
         self.thumbs_dir = thumbs_dir
         self.images_dir.mkdir(parents=True, exist_ok=True)
+        self.results_dir.mkdir(parents=True, exist_ok=True)
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
-        self.shared_root = os.path.expandvars(shared_images_root.strip())  # %COMPUTERNAME% allowed
         self.thumbnail_px = thumbnail_px
 
     # ------------------------------------------------------------------ names
     @staticmethod
-    def board_base(p_no: str, sn: str) -> str:
+    def board_base(p_no: str, sn: str, mock: bool = False) -> str:
         """{P/N}_{S/N}"""
-        return f"{safe(p_no, 'NO_PN')}_{safe(sn)}"
+        return (MOCK if mock else "") + f"{safe(p_no, 'NO_PN')}_{safe(sn)}"
 
-    def run_folder(self, p_no: str, sn: str, is_taken: Callable[[str], bool] = lambda _name: False) -> str:
-        """{P/N}_{S/N}; if already used (board inspected again): {P/N}_{S/N}_2, _3, ..."""
-        base = self.board_base(p_no, sn)
-        name, n = base, 1
-        while (self.images_dir / name).exists() or is_taken(name):
-            n += 1
-            name = f"{base}_{n}"
-        return name
+    @staticmethod
+    def part_name(p_no: str) -> str:
+        """P/N as used in the folder names; the AI PC gets the same text."""
+        return safe(p_no, "NO_PN")
 
     @staticmethod
     def side_suffix(side: str) -> str:
         return SIDE_SUFFIX.get(side.upper(), safe(side))
 
-    def image_rel_path(self, run_folder: str, base: str, sn: str, side: str, row: int, col: int) -> str:
+    def image_rel_path(self, base: str, sn: str, side: str, row: int, col: int, round_no: int = 1) -> str:
         """row/col are 0-based in the app; file names start at r1c1 like the AI team's data."""
-        return f"{run_folder}/{base}_{self.side_suffix(side)}/{safe(sn)}_r{row + 1}c{col + 1}{IMAGE_EXT}"
+        return f"{self.photo_folder(base, self.side_suffix(side), round_no)}/{safe(sn)}_r{row + 1}c{col + 1}{IMAGE_EXT}"
 
-    def result_dir_rel(self, run_folder: str, base: str) -> str:
-        return f"{run_folder}/{base}_{RESULT_SUFFIX}"
+    @staticmethod
+    def photo_folder(base: str, suffix: str, round_no: int) -> str:
+        """{P/N}_{S/N}_T, then ..._T_2, _T_3 (same board inspected again)."""
+        return f"{base}_{suffix}" + (f"_{round_no}" if round_no > 1 else "")
 
-    def result_files_rel(self, run_folder: str, base: str) -> dict[str, str]:
-        d = self.result_dir_rel(run_folder, base)
-        return {k: f"{d}/{pattern.format(base=base)}" for k, pattern in RESULT_FILES.items()}
+    @staticmethod
+    def inspection_id(sn: str, round_no: int) -> str:
+        return safe(sn) + (f"_{round_no}" if round_no > 1 else "")
 
-    def missing_result_files(self, run_folder: str, base: str) -> list[str]:
-        return [PurePosixPath(rel).name for rel in self.result_files_rel(run_folder, base).values()
-                if not self.abs_image(rel).is_file()]
+    @staticmethod
+    def split_inspection(inspection_id: str) -> tuple[str, int]:
+        """"007_2" -> ("007", 2)"""
+        m = _ROUND.fullmatch(inspection_id)
+        return (m[1], int(m[2])) if m else (inspection_id, 1)
+
+    def round_photos(self, base: str, round_no: int) -> list[Path]:
+        """Every file in the two photo folders of one round."""
+        folders = [self.abs_image(self.photo_folder(base, s, round_no)) for s in SIDE_SUFFIX.values()]
+        return [f for d in folders if d.is_dir() for f in d.iterdir() if f.is_file()]
+
+    def delete_round(self, base: str, round_no: int) -> int:
+        """Delete the photos of one round for good; the caller makes sure that it has no result. OSError = file in use."""
+        photos = self.round_photos(base, round_no)
+        for f in photos:
+            f.unlink()
+        for d in {f.parent for f in photos}:
+            try:
+                d.rmdir()
+            except OSError:  # not empty or open in Explorer: an empty folder does no harm
+                pass
+        return len(photos)
+
+    def has_result(self, result_dir: str) -> bool:
+        return (self.abs_result(result_dir) / RESULT_JSON).exists()
+
+    # --------------------------------------------------------------- AI results
+    def result_dir(self, p_no: str, inspection_id: str, mock: bool = False) -> str:
+        return (MOCK if mock else "") + f"{self.part_name(p_no)}/{inspection_id}"
+
+    def next_round(self, p_no: str, sn: str, mock: bool = False) -> int:
+        """Highest round with a published result + 1: the rule of the AI PC."""
+        rounds = [0]
+        for f in self.abs_result(self.result_dir(p_no, "", mock)).glob(f"*/{RESULT_JSON}"):
+            name, no = self.split_inspection(f.parent.name)
+            if name == safe(sn):
+                rounds.append(no)
+        return max(rounds) + 1
+
+    def read_result(self, result_dir: str) -> dict[str, Any] | None:
+        """result.json of one result folder; None while the AI PC is still writing (json or an image missing)."""
+        folder = self.abs_result(result_dir)
+        try:
+            data = json.loads((folder / RESULT_JSON).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        files = [folder / Path(str(f)).name for f in (data.get("mosaics") or {}).values()]
+        return data if all(f.is_file() and f.stat().st_size for f in files) else None
+
+    def mosaics_rel(self, result_dir: str) -> dict[str, str]:
+        """{"T_original": path relative to results_dir, ...} of the stitched images that exist."""
+        if not result_dir:
+            return {}
+        names = (self.read_result(result_dir) or {}).get("mosaics") or {}
+        return {k: f"{result_dir}/{Path(str(names[k])).name}" for k in MOSAICS if k in names}
 
     # ------------------------------------------------------------------ paths
     def abs_image(self, rel: str) -> Path:
-        return self.images_dir / rel
+        return self.mock_images_dir / rel[len(MOCK):] if rel.startswith(MOCK) else self.images_dir / rel
+
+    def abs_result(self, rel: str) -> Path:
+        return self.mock_results_dir / rel[len(MOCK):] if rel.startswith(MOCK) else self.results_dir / rel
 
     def abs_thumb(self, rel: str) -> Path:
         return self.thumbs_dir / rel
@@ -106,11 +164,3 @@ class ImageStore:
             img.thumbnail((self.thumbnail_px, self.thumbnail_px))
             img.convert("RGB").save(dst, "JPEG", quality=80)
         return thumb_rel
-
-    def ai_folder_path(self, rel: str) -> str:
-        """A folder (relative to images_dir) as the AI PC must open it."""
-        if not self.shared_root:
-            return str((self.images_dir / rel).resolve())
-        if self.shared_root.startswith("\\\\") or "\\" in self.shared_root:
-            return self.shared_root.rstrip("\\") + "\\" + rel.replace("/", "\\")
-        return self.shared_root.rstrip("/") + "/" + rel

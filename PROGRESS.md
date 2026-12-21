@@ -18,10 +18,9 @@ developers (gotchas, exact open items), read [STATUS.md](STATUS.md).
 - ✅ **The app works end to end in simulation** (no hardware needed).
 - ✅ **A full board was inspected on the real machine on 2026-12-11** with the real PLC and both real cameras:
   9 points, 18 images, handshake OK.
-- ✅ The AI part works with a **fake AI** (Mock AI PC). There is no real AI model yet.
+- ✅ The app works with the **real AI PC**: first 2 boards on 2026-12-21 with real PLC, cameras and AI PC.
 - ⏳ Still missing:
-  - the real AI model and the final AI result format (AI team),
-  - testing with an AI PC on another machine,
+  - testing with the real AI PC,
   - a few PLC signals (PLC team),
   - better camera settings (lighting).
 
@@ -36,19 +35,19 @@ Legend: ✅ done and tested · 🟡 done, needs more testing or tuning · ⏳ no
 | App skeleton: one program, NiceGUI window + browser, SQLite | ✅ | `python -m aoi`, no Docker or server |
 | Simulation of everything (PLC, cameras, shopfloor, AI PC) | ✅ | `AOI-simulation.bat` / `--sim` |
 | Operator UI: Run / History / Devices / Settings | ✅ | Run tab redesigned 2026-12-11 (see 3.6) |
-| Shopfloor lookup by S/N + Manual mode | 🟡 | works with the simulated shopfloor; **real shopfloor not tested**; P/N field to confirm |
-| Image folder layout agreed with the AI team | ✅ | `{P/N}_{S/N}\{P/N}_{S/N}_F\{S/N}_r1c1.png` |
+| Shopfloor lookup by S/N, or P/N and size typed | 🟡 | works with the simulated shopfloor; **real shopfloor not tested**; P/N field to confirm |
+| Image folder layout agreed with the AI team | ✅ | `{P/N}_{S/N}_T\{S/N}_r1c1.png` |
 | Real PLC (FX5U, SLMP) | ✅ | full board done 2026-12-11; register map follows the PLC team's Excel |
 | PLC heartbeat (M1500) + link status (D1800) | ✅ | own thread every 0.5 s, shown in Devices |
 | Real IDS cameras (TOP + BOTTOM) | ✅ | parallel capture ~1.4 s per point; PNG 4504×4504 |
 | Camera settings file loaded at every start | ✅ | `camera_settings/*.cset` |
 | Camera image quality (exposure, gain, white balance) | 🟡 | exposure 170–344 ms and gain 8–9 are too high; white balance auto on BOTTOM → tune the lighting |
-| AI PC job API + kit for the AI PC (`ai_pc_kit/`) | ✅ | tested from the AOI PC itself over the Windows share |
-| Built-in Mock AI PC (switch in the header) | ✅ | fake results, about 12 s per board |
-| Real AI model | ⏳ | `detect()` in `ai_pc_kit/ai_worker.py` is a stub (AI team) |
-| AI PC on a different machine | ⏳ | steps ready in `ai_pc_kit/README.md` |
-| Final AI result files / `result.json` format | ⏳ | current 5 file names are provisional (AI team decides) |
-| Automated tests | ✅ | `pytest`: 19 tests, all pass, all in simulation |
+| AI PC over HTTP (`windows_ipc`): stop / start / scan, results from `done\{P/N}\{S/N}` | ✅ | first 2 real boards 2026-12-21 (P/N `board14_01`, 3x2, FOV 55) |
+| Auto / Manual with simulated AI PC, shopfloor, PLC, camera (Settings) | ✅ | switched without a restart |
+| Real AI model | 🟡 | on the AI PC (AI team) |
+| More tests with the real AI PC | 🟡 | still to try: same S/N again, Stop / closing while running, another P/N |
+| AI result files / `result.json` format | ✅ | from the AI team's sample |
+| Automated tests | ✅ | `pytest`: 52 tests, all pass, all in simulation |
 | Copy images to NAS/server, DB changes for production | ⏳ | only discussed (`docs/thao_luan/02`, `03`) |
 | Package as one .exe | ⏳ | optional |
 
@@ -126,14 +125,28 @@ Legend: ✅ done and tested · 🟡 done, needs more testing or tuning · ⏳ no
 - AI result images (stitched/detected) are not shown in the UI for now (decision of 2026-12-11).
 - Documentation: README in English and Vietnamese, plus this progress file.
 
+### 3.7 2026-12-21 – new AI PC link (`windows_ipc`)
+
+- The app now calls the AI PC: `stop` → `start` for a new P/N, only `scan` for the same P/N. The PLC starts after the
+  AI PC confirms the S/N.
+- Results (4 stitched images, OK/NG per photo) come from `done\{P/N}\{S/N}\` (windows_ipc v3) and are shown in Run and
+  History.
+- Same board again: the AI PC gives the round (`{S/N}_2`, `_3`…); photos go to `_T_2` / `_B_2`, results to `{S/N}_2`.
+  Stop / closing the app deletes the photos of the unfinished board; after an error they stay until it runs again.
+- Settings: admin password; FOV is sent to the PLC (D990) on Save; Auto / Manual with a
+  "Simulate" switch for AI PC, shopfloor, PLC and camera, and the AI wait time are here too. Kept after a restart, locked while a board is running.
+- Each run also stores which parts were simulated, and the grid. Low disk space shows a warning.
+- Yes/No warning on Stop or when closing the app before the AI has finished; closing sends `stop`.
+- The old "AI PC asks for jobs" API was removed; `ai_pc_kit/` is obsolete.
+
 ---
 
 ## 4. Not done yet – who does what
 
 | Item | Owner | Where in the code |
 |---|---|---|
-| Real AI model, final result file names, `result.json` format | AI team | `ai_pc_kit/ai_worker.py`, `storage.py` `RESULT_FILES`, `api.py` |
-| Test with an AI PC on another machine on the network | AOI + AI team | `ai_pc_kit/README.md` |
+| Confirm the open AI questions (STATUS.md, section 4) | AI team | `integrations/ai_pc.py`, `storage.py` |
+| Same S/N again, Stop and another P/N with the real AI PC; S/Ns with letters | AOI + AI team | README 5.6 |
 | Add START bit, ALL DONE, row/col to the register Excel; finish the ladder | PLC team | `config.yaml`, `ExcelPlcLink` |
 | Better lighting, then fixed exposure / gain / white balance | hardware + AOI | `camera_settings/`, README 5.5 |
 | Confirm which shopfloor field holds the P/N; test the real shopfloor | AOI + IT | `integrations/shopfloor.py` |
@@ -142,7 +155,7 @@ Legend: ✅ done and tested · 🟡 done, needs more testing or tuning · ⏳ no
 
 Important limits to know:
 
-- The **Abort** button does not stop the PLC motion. Use the HMI or E-stop.
+- The **Stop** button (was "Abort") does not stop the PLC motion. Use the HMI or E-stop.
 - The PLC accepts **only one** connection. While the app runs, no other tool can connect to it.
 - Only **one program** can use a camera at a time: close IDS peak Cockpit before starting the app.
 

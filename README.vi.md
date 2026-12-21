@@ -5,10 +5,10 @@
 Toàn bộ máy AOI do **một chương trình Python** điều khiển. Chương trình này:
 
 - giao tiếp với PLC (Mitsubishi FX5U, giao thức SLMP),
-- ra lệnh chụp cho 2 camera IDS (TOP là mặt trước, BOTTOM là mặt sau),
+- ra lệnh chụp cho 2 camera IDS (mặt TOP và mặt BOTTOM),
 - lưu ảnh và ghi vào SQLite (không cần cài máy chủ database),
 - hiển thị giao diện cho người vận hành (NiceGUI, chạy dạng cửa sổ hoặc trên trình duyệt),
-- gửi từng bo đã chụp xong cho máy AI qua HTTP.
+- báo cho máy AI qua HTTP bo nào sắp chụp, rồi hiển thị kết quả.
 
 Không dùng Docker, PostgreSQL, Node.js, và không có frontend tách riêng.
 
@@ -26,9 +26,9 @@ Không dùng Docker, PostgreSQL, Node.js, và không có frontend tách riêng.
 | Dùng camera IDS thật (mỗi máy một lần) | cài IDS peak 2.19, rồi chạy `.venv\Scripts\pip install -e .[ids]` |
 | Chạy máy thật | double-click icon **NTUST AOI** ngoài Desktop (hoặc `AOI.bat`) |
 | Mất icon / người dùng mới | double-click `create-desktop-shortcut.bat` (setup.bat đã tự làm việc này) |
-| Tắt app | đóng cửa sổ: app tự tắt camera, kết nối PLC và Mock AI. Abort **không** dừng chuyển động PLC |
+| Tắt app | đóng cửa sổ: app tự tắt camera, kết nối PLC và gửi `stop` cho máy AI (hỏi Yes/No nếu bo chưa xong). Nút Stop **không** dừng chuyển động PLC |
 | Mô phỏng, không cần phần cứng | double-click `AOI-simulation.bat` |
-| Mô phỏng + máy AI/laptop thật | `AOI-simulation-real-AI.bat`, rồi chạy `ai_pc_kit` trên máy AI |
+| Mô phỏng + máy AI/laptop thật | `AOI-simulation-real-AI.bat` (cần `AOI_API_TOKEN`, xem 5.6) |
 | Chạy test (toàn bộ chạy ở chế độ mô phỏng) | `.venv\Scripts\python -m pytest` |
 
 Chạy từ terminal:
@@ -45,7 +45,9 @@ Chạy từ terminal:
 | `--sim --real-cameras` | camera thật; PLC, shopfloor và AI vẫn mô phỏng |
 | `--browser` | không mở cửa sổ; vào `http://127.0.0.1:8080` (máy khác: `http://<máy-aoi>:8080`) |
 
-Khi mô phỏng, có thể nhập thử S/N `C26602074` hoặc một số bất kỳ có 9 chữ số (ví dụ `250052892`).
+Khi mô phỏng, có thể nhập một S/N bất kỳ có 9 chữ số (ví dụ `250052892`). Máy AI chỉ nhận S/N gồm chữ số.
+
+Không dùng `--sim` thì vẫn mô phỏng từng phần được ngay trong app: Settings → **Manual** (xem 5.7).
 
 Muốn thử camera mà không cần PLC hay giao diện (nhớ đóng IDS peak Cockpit trước), chạy:
 
@@ -63,24 +65,24 @@ Lệnh này có thêm các tùy chọn: `--list` liệt kê camera; `--rows 2 --
 Người vận hành  App AOI (chương trình này)                  PLC                    Máy AI
 --------------  --------------------------                  ---                    ------
 quét S/N  --->  1 tra shopfloor (P/N, kích thước PCB)
-                  hoặc Manual mode (tự nhập S/N, P/N, kích thước)
-                2 tạo thư mục {P/N}_{S/N}\
-                3 ghi S/N (và kích thước), xung START  --->  tính lưới điểm,
+                  hoặc tự nhập P/N, kích thước (shopfloor mô phỏng)
+                2 xóa ảnh dở dang của lần chạy bị dừng (nếu có)
+                3 đọc lưới x = D906, y = D914       <---    tính từ kích thước trên HMI
+                  P/N mới: stop, start(P/N, x, y)  ------------------>  nạp mã hàng
+                  scan(S/N), chờ báo "đã nhận"     <----------------->  chờ ảnh
+                  ghi S/N, xung START              --->    tính lưới điểm,
                                                              chạy tới điểm 1
                 4 lặp cho từng điểm:               <---    "chụp đi" (M1000)
                     2 camera chụp SONG SONG
-                    lưu file -> ghi DB
+                    lưu file -> ghi DB  ------------------------------->  tự đọc ảnh
                     "chụp xong" (M1005)            --->    chạy tới điểm kế
                 5 PLC xong -> kiểm tra số ảnh
-                6 tạo MỘT việc AI cho cả bo                            <---  GET /api/ai/jobs/next
-                                                                             đọc ảnh _F và _B,
-                                                                             ghi 5 file kết quả
-                7 đọc result.json, lưu OK/NG                           <---  POST .../done
+                6 chờ kết quả mới                  <----------------- ghi done\{P/N}\{ID}\
+                7 đọc result.json, lưu OK/NG
                 8 hiện kết quả ở tab Run + History
 ```
 
-Bo chỉ được gửi cho AI khi PLC đã chạy xong **và** đủ số ảnh (số điểm × 2 camera).
-Luôn là máy AI gọi đến máy AOI; máy AOI không bao giờ chủ động gọi máy AI.
+Máy AOI gọi máy AI, không có chiều ngược lại. Bo tiếp theo cùng P/N thì chỉ gửi `scan`.
 
 ---
 
@@ -89,8 +91,8 @@ Luôn là máy AI gọi đến máy AOI; máy AOI không bao giờ chủ động
 ```
             +----------------------------- một tiến trình Python ---------------------------+
             |                                                                              |
- vận hành --+--> ui.py (NiceGUI)         api.py (FastAPI, chung web server) <--------------+-- máy AI
-            |      |  đọc snapshot()        |  đọc/ghi DB                                  |   máy khác
+ vận hành --+--> ui.py (NiceGUI)         api.py (FastAPI, chung web server) <--------------+-- máy khác
+            |      |  đọc snapshot()        |  đọc DB                                      |
             |      |  gửi lệnh              |                                               |
             |      v                        v                                               |
             |   core/workflow.py  ------>  db.py (SQLite: data\aoi.db)                      |
@@ -100,6 +102,7 @@ Luôn là máy AI gọi đến máy AOI; máy AOI không bao giờ chủ động
             |      v                                                                        |
             |   devices/plc.py ----- SLMP TCP ------------------------------------------>  PLC |
             |   devices/camera.py / ids_camera.py ---- USB3 -------------------------->  2 camera |
+            |   integrations/ai_pc.py ---- HTTP --------------------------------------->  máy AI |
             |   integrations/shopfloor.py ---- HTTP ----------------------------------->  shopfloor |
             +------------------------------------------------------------------------------+
 ```
@@ -115,7 +118,7 @@ Các quy tắc vàng (đầy đủ trong [CLAUDE.md](CLAUDE.md)):
 ## 4. Bản đồ code
 
 ```
-config.yaml                  cấu hình máy: IP + địa chỉ thanh ghi PLC, camera, thư mục, shopfloor, thư mục chia sẻ cho AI
+config.yaml                  cấu hình máy: IP + địa chỉ thanh ghi PLC, camera, thư mục, shopfloor, địa chỉ máy AI
 camera_settings/TOP.cset     thông số camera IDS, nạp lại mỗi lần mở camera (BOTTOM.cset cũng vậy)
 src/aoi/
   __main__.py                khởi động và các tham số dòng lệnh (python -m aoi)
@@ -126,16 +129,19 @@ src/aoi/
                              ExcelPlcLink (giao thức PLC thật); serpentine() đổi số điểm -> hàng/cột
   devices/camera.py          interface Camera, SimCamera, hàm tạo camera make_camera()
   devices/ids_camera.py      driver IDS peak: trigger bằng phần mềm, file thông số, lưu PNG
+  integrations/ai_pc.py      gọi máy AI qua HTTP: status / start / scan / stop + mã lỗi
   integrations/shopfloor.py  tra shopfloor bằng S/N qua HTTP + shopfloor mô phỏng
+  admin.py                   mật khẩu admin của tab Settings (chỉ lưu dạng băm)
   db.py                      các bảng SQLite (SQLAlchemy) và mọi câu truy vấn
-  storage.py                 cấu trúc thư mục đã thống nhất với nhóm AI, tên file kết quả, ảnh thu nhỏ
-  api.py                     API giao việc cho máy AI + API chỉ đọc cho các máy khác
+  storage.py                 cấu trúc thư mục đã thống nhất với nhóm AI, đọc result.json, ảnh thu nhỏ
+  api.py                     API chỉ đọc cho các máy khác
   ui.py                      các màn hình: Run / History / Devices / Settings
   camtest.py                 công cụ thử camera (python -m aoi.camtest)
   sim/plc_sim.py             PLC mô phỏng (tự tính lưới điểm, yêu cầu chụp)
-  sim/ai_sim.py              máy AI giả có sẵn trong app (công tắc "Mock AI PC"); dùng lại ai_pc_kit/ai_worker.py
+  sim/ai_sim.py              máy AI mô phỏng có sẵn trong app, kết quả ngẫu nhiên
+  window_guard.py            hỏi Yes/No khi đóng cửa sổ lúc bo chưa xong
 tests/                       pytest; toàn bộ chạy ở chế độ mô phỏng (conftest.py dựng một app mô phỏng)
-ai_pc_kit/                   chép sang máy AI: ai_worker.py + các file .bat cài/chạy + README
+ai_pc_kit/                   KHÔNG CÒN DÙNG từ 2026-12-21 (thiết kế cũ, máy AI tự hỏi việc)
 docs/                        sơ đồ quy trình, slide của nhóm phần cứng, ghi chú thảo luận (thao_luan/)
 data/                        tạo ra khi chạy: aoi.db, thumbs\, logs\aoi.log   (không đưa vào git)
 ```
@@ -144,13 +150,13 @@ Muốn làm gì thì đọc ở đâu:
 
 | Tôi muốn… | Đọc |
 |---|---|
-| hiểu luồng chạy | `core/workflow.py`: đọc docstring, rồi lần lượt `_begin_run` → `_tick_wait_plc` → `_tick_capturing` → `_capture_point` → `_finish_run` |
+| hiểu luồng chạy | `core/workflow.py`: đọc docstring, rồi lần lượt `_begin_run` → `_tick_ai_prepare` → `_tick_wait_plc` → `_tick_capturing` → `_capture_point` → `_finish_run` → `_tick_wait_ai` |
 | đổi địa chỉ thanh ghi PLC | `config.yaml` → `plc.registers` |
 | đổi cách bắt tay với PLC | `ExcelPlcLink` trong `devices/plc.py` (sửa luôn `sim/plc_sim.py` và test cho khớp) |
 | sửa một màn hình | `ui.py`: `register_ui()` dựng các tab; `refresh()` vẽ lại theo timer 0,3 s |
 | đổi tên thư mục/file | chỉ sửa `storage.py` |
 | thêm cột hoặc bảng | chỉ sửa `db.py` (`_add_missing_columns` tự thêm cột mới vào DB cũ) |
-| đổi dữ liệu gửi cho máy AI | `api.py` → `next_job` (**báo nhóm AI**; sửa luôn `ai_pc_kit` và `sim/ai_sim.py` cho khớp) |
+| đổi dữ liệu gửi cho máy AI | `integrations/ai_pc.py` (API của nhóm AI; sửa luôn `sim/ai_sim.py` cho khớp) |
 | dùng camera hãng khác | viết class mới có `open / close / ready / capture(path)` và thêm `type` trong `make_camera()` |
 
 ---
@@ -160,11 +166,11 @@ Muốn làm gì thì đọc ở đâu:
 ### 5.1 Các trạng thái của workflow (`core/workflow.py`)
 
 ```
-CONNECTING --(PLC + camera OK)--> IDLE --(Start)--> LOOKUP --> SENDING --> WAIT_PLC
+CONNECTING --(PLC + camera OK)--> IDLE --(Start)--> LOOKUP --> AI_PREPARE --> SENDING --> WAIT_PLC
      ^                             ^                                          |
      |                             |                        yêu cầu chụp đầu tiên
  mất kết nối                       |                                          v
- (tự thử lại)                      +---------- FINISHING <--(PLC xong)-- CAPTURING (lặp từng điểm)
+ (tự thử lại)                      +-- WAIT_AI <-- FINISHING <--(PLC xong)-- CAPTURING (lặp từng điểm)
                                                                               |
   bất kỳ lỗi nào ------------------------------------------------------> ERROR --(Reset)--> IDLE
 ```
@@ -172,35 +178,39 @@ CONNECTING --(PLC + camera OK)--> IDLE --(Start)--> LOOKUP --> SENDING --> WAIT_
 - Luồng worker lặp lại vài chục ms một lần. Mỗi lần lặp, nó xử lý các lệnh UI trong hàng đợi, rồi gọi `_tick()` theo trạng thái hiện tại.
 - **Hết thời gian chờ:** `plc.start_timeout_sec` khi chờ yêu cầu chụp đầu tiên quá lâu; `plc.move_timeout_sec` khi chờ yêu cầu chụp kế tiếp quá lâu.
 - **Lỗi:** camera lỗi hoặc thiếu ảnh thì app chuyển sang `ERROR`, người vận hành phải bấm Reset. Mất kết nối PLC thì app chuyển về `CONNECTING` và tự thử lại.
-- **Abort** chỉ dừng lượt chạy trong app (lượt chạy chuyển sang `ABORTED`). Nó **không** dừng chuyển động của PLC; muốn dừng máy thì dùng HMI hoặc nút dừng khẩn. Nếu bấm Abort khi bo đang chờ AI, việc AI đó sẽ bị hủy.
+- Màn hình hiện **RUNNING** từ lúc bấm Start đến khi có kết quả AI; nút Stop chỉ bấm được trong lúc đó.
+- **Stop** chỉ dừng lượt chạy trong app (lượt chạy chuyển sang `ABORTED`). Nó **không** dừng chuyển động của PLC; muốn dừng máy thì dùng HMI hoặc nút dừng khẩn. App hỏi Yes/No trước, rồi gửi `stop` cho máy AI.
+- **Bo được tính là "đang chạy" cho tới khi có kết quả AI.** Lúc đó mới chạy được bo tiếp theo. Trong khi chạy, toàn bộ Settings bị khóa.
 
 ### 5.2 Database (`db.py`, file `data\aoi.db`)
 
 | Bảng | Mỗi dòng là | Cột chính |
 |---|---|---|
-| `runs` | một lượt kiểm tra bo | `sn, p_no, pcb_length_mm, pcb_width_mm, status, result, folder` |
+| `runs` | một lượt kiểm tra bo | `sn, p_no, pcb_length_mm, pcb_width_mm, status, result, folder, result_dir, result_json, barcode_mode, simulated, mock_ai, grid_x, grid_y` |
 | `images` | một ảnh camera | `run_id, side (TOP/BOTTOM), row, col (đếm từ 0), rel_path, thumb_rel_path, result` |
-| `ai_jobs` | một bo gửi cho AI | `run_id, status, worker, attempts, result_json` |
-| `settings` | một giá trị trên màn Settings | `key, value` (ví dụ FOV) |
+| `settings` | một giá trị trên màn Settings | `key, value` (FOV, Auto / Manual, các phần mô phỏng, thời gian chờ AI, mật khẩu admin dạng băm) |
 | `event_log` | một dòng log hiện trên UI | `ts, level, source, message, run_id` |
 
 Trạng thái của từng bảng:
 
 - **`runs.status`:** `RUNNING → AI_PENDING → DONE`, hoặc `ERROR`, hoặc `ABORTED`. Cột `runs.result` nhận giá trị `OK` hoặc `NG`.
-- **`ai_jobs.status`:** `PENDING → IN_PROGRESS → DONE`, hoặc `FAILED`, hoặc `CANCELLED`. Việc không được trả lời trong `ai.job_timeout_sec` thì quay về `PENDING`.
 
-### 5.3 Cấu trúc thư mục (`storage.py`, đã thống nhất với nhóm AI)
+### 5.3 Cấu trúc thư mục (`storage.py`, theo windows_ipc v3 của nhóm AI)
 
 ```
 <images_dir>\                                 ví dụ %USERPROFILE%\Desktop\AIPC_IPC_Testing\aoi_images
-    {P/N}_{S/N}\                              một bo = một việc AI
-        {P/N}_{S/N}_F\{S/N}_r1c1.png ...      camera TOP (mặt trước); hàng/cột trong tên file đếm từ 1
-        {P/N}_{S/N}_B\{S/N}_r1c1.png ...      camera BOTTOM (mặt sau)
-        {P/N}_{S/N}_RESULT\                   máy AI ghi: result.json + ảnh ghép F/B + ảnh đánh dấu lỗi F/B
-    {P/N}_{S/N}_2\                            cùng bo đó được kiểm tra lại
+    {P/N}_{S/N}_T\{S/N}_r1c1.png ...          camera TOP; hàng/cột trong tên file đếm từ 1
+    {P/N}_{S/N}_B\{S/N}_r1c1.png ...          camera BOTTOM, tên file giống mặt TOP
+    {P/N}_{S/N}_T_2\  {P/N}_{S/N}_B_2\        cùng bo đó được chụp lại, rồi _3 ...
+<results_dir>\                                ví dụ %USERPROFILE%\Desktop\AIPC_IPC_Testing\done
+    {P/N}\{S/N}\                              MÁY AI TẠO: result.json + 4 ảnh ghép
+    {P/N}\{S/N}_2\                            kết quả lần chạy lại, rồi _3 ...
 ```
 
-- Máy AI thấy cùng thư mục này qua thư mục chia sẻ Windows `ai.shared_images_root`.
+- **Mã lần kiểm tra (inspection ID):** lần đầu là `{S/N}`, chạy lại cùng bo là `{S/N}_2`, `{S/N}_3`… Ở mode `scan`, máy AI cấp mã này khi trả lời lệnh `scan`, và ảnh được lưu vào thư mục của đúng lần đó. Ở mode `test`, app tự đếm. Ảnh và kết quả của các lần đã xong không bao giờ bị đụng tới. Tên file ảnh vẫn dùng S/N gốc.
+- **Lần chạy bị dừng:** chưa có kết quả nên máy AI sẽ cấp lại đúng số đó. Bấm **Stop** hoặc đóng app thì ảnh dở bị xóa vĩnh viễn ngay. Nếu dừng vì lỗi thì ảnh được giữ để tìm nguyên nhân, và chỉ bị xóa khi chạy lại đúng bo đó. Ảnh mà DB không xác nhận là của lần chạy bị dừng thì không bao giờ bị xóa: app từ chối bo và báo "already has photos".
+- **Máy AI mô phỏng:** dùng `mock_aoi_images` và `mock_done`, nằm cạnh hai thư mục trên, cách đặt tên bên trong giống hệt. Máy AI thật không thấy chúng, và có thể xóa bất cứ lúc nào (khi đó History không còn ảnh của các lần chạy này).
+- Chia sẻ cả hai thư mục cho máy AI: `images_dir` (đọc) và `results_dir` (đọc **và ghi**).
 - Ảnh thu nhỏ cho UI nằm riêng trong `data\thumbs`, nên máy AI chỉ thấy ảnh thật.
 - Trong DB, hàng/cột đếm từ 0. Trong tên file, hàng/cột đếm từ 1.
 
@@ -215,6 +225,7 @@ Các địa chỉ nằm trong `config.yaml`:
 | START | M10 | PC→PLC | xung 0,3 s; PLC phải đã về gốc và ở chế độ tự động |
 | yêu cầu chụp | M1000 | PLC→PC | ON = đã tới điểm, chụp đi |
 | điểm hiện tại | D922 | PLC→PC | 1…tổng; hàng/cột tính theo kiểu zig-zag dọc trục X (`serpentine`, D906 điểm mỗi hàng) |
+| lưới | D906, D914 | PLC→PC | số cột (x) và số hàng (y), đọc trước START rồi gửi cho máy AI |
 | tổng số điểm | D920 | PLC→PC | lưới = ceil(chiều X của bo / FOV) × ceil(chiều Y của bo / FOV) |
 | chụp xong | M1005 | PC→PLC | 1 = đã lưu ảnh **và** đã ghi DB; app tự xóa bit này khi M1000 tắt |
 | trạng thái | D1000 | PLC→PC | 0 rảnh, 1 đang chụp, 2 đang di chuyển |
@@ -223,9 +234,10 @@ Các địa chỉ nằm trong `config.yaml`:
 
 Lưu ý:
 
-- **Kích thước bo và FOV:** mặc định nhập trên HMI (`write_sizes: false`). FOV nằm ở D990, đơn vị mm.
+- **Kích thước bo:** nhập trên HMI (`write_sizes: false`).
+- **FOV:** đặt ở tab Settings, bấm Save thì ghi xuống D990 (số nguyên mm, dùng chung cho X và Y). PLC tự về 55 mỗi lần bật nguồn, nên app kiểm tra lại mỗi lần kết nối và trước mỗi bo, nếu khác thì gửi lại. App không ghi gì trước lần Save đầu tiên, và không ghi khi máy đang chạy. D990 lấy từ ladder, chưa có trong file Excel.
 - **Chỉ một kết nối:** PLC chỉ nhận **một** kết nối SLMP (192.168.125.10:5000). Khi app đang chạy, công cụ khác không kết nối được vào cổng này.
-- **Khi mô phỏng:** PLC mô phỏng (`sim/plc_sim.py`) dùng giao thức "app" đơn giản hơn, với địa chỉ mặc định trong `config.py`. Chạy `--sim` luôn dùng giao thức này.
+- **Khi mô phỏng:** PLC mô phỏng (`sim/plc_sim.py`) dùng giao thức "app" đơn giản hơn, với địa chỉ mặc định trong `config.py`. Chạy `--sim` hoặc bật "Simulate PLC" thì dùng giao thức này.
 
 ### 5.5 Camera (`devices/ids_camera.py`)
 
@@ -235,19 +247,34 @@ Lưu ý:
 - **Thông số camera** (phơi sáng, gain, cân bằng trắng…) lấy từ `camera_settings/<side>.cset` và được nạp lại mỗi lần mở camera. Thiếu file thì camera báo lỗi, để không bao giờ chụp với thông số không rõ.
 - **Mỗi lúc chỉ một chương trình được dùng camera.** Đóng IDS peak Cockpit trước khi mở app; tắt app trước khi mở Cockpit.
 
-### 5.6 Giao kèo với máy AI (`api.py`, chi tiết trong [ai_pc_kit/README.md](ai_pc_kit/README.md))
+### 5.6 Máy AI (`integrations/ai_pc.py`, API `windows_ipc` của nhóm AI)
 
-```
-GET  /api/ai/jobs/next?worker=<tên>    200 {job_id, folders:{F,B}, result_folder, result_files, sn, p_no, ...}
-                                       204 không có việc        (máy AI hỏi khoảng 1 s một lần)
-(máy AI ghi 5 file vào result_folder)
-POST /api/ai/jobs/<job_id>/done        409 thiếu file / việc đã bị hủy, 422 result.json sai
-POST /api/ai/jobs/<job_id>/fail        {"message": "..."}
-```
+| Lệnh | Khi nào |
+|---|---|
+| `POST /v1/stop` | P/N, mode hoặc lưới mới; bo đầu tiên sau khi mở app; Stop; lỗi; đóng app |
+| `POST /v1/start {part_number, x, y, barcode_mode}` | sau `stop`, khi trạng thái là `idle` |
+| `POST /v1/scan {serial}` | mỗi bo (mode `scan`); PLC chỉ chạy sau khi `status` báo đúng S/N này |
+| `GET /v1/status` | trong lúc chờ, và mỗi 3 s cho đèn báo AI PC |
+
+- **Token:** nằm trong biến môi trường `AOI_API_TOKEN` của người dùng Windows. Không ghi vào code, config hay git.
+- **S/N:** luôn do app gửi, dù quét hay gõ tay, chỉ gồm chữ số (1–64). (`ai.barcode_mode: test` trong config.yaml = máy AI lấy S/N từ tên thư mục; chỉ dùng khi chạy thử cùng nhóm AI.)
+- **Kết quả:** đọc từ `results_dir\{P/N}\{inspection ID}\result.json`. Sai S/N, thiếu ảnh hoặc kết luận lạ thì báo lỗi, không bao giờ tính là OK.
 
 API chỉ đọc cho các máy khác gồm: `/api/status`, `/api/runs`, `/api/runs/<id>`, `/api/runs/<id>/result/<key>`, `/api/images/<id>/file`.
 
-Công tắc **Mock AI PC** trên thanh tiêu đề bật một máy AI giả có sẵn trong app, dùng khi chưa có máy AI kết nối. Máy AI giả ghi kết quả GIẢ (model `sim`), mất khoảng 12 s mỗi bo, và ghép ảnh ở 1/8 kích thước.
+### 5.7 Auto và Manual (`simulation.py`)
+
+- **Auto:** chạy sản xuất, mọi thiết bị đều thật.
+- **Manual:** để chạy thử. Settings có một công tắc cho mỗi phần; phần nào tắt công tắc thì vẫn là thiết bị thật.
+
+| Công tắc | Khi bật |
+|---|---|
+| Simulate AI PC | kết quả OK/NG ngẫu nhiên; nhận mọi P/N, S/N có chữ cũng được; ảnh và kết quả nằm trong `mock_aoi_images` / `mock_done` |
+| Simulate shopfloor | người vận hành nhập P/N, dài, rộng ở tab Run |
+| Simulate PLC | app đóng vai PLC; máy không chạy |
+| Simulate camera | ảnh giả. Nếu dùng máy AI thật thì ảnh giả vào thư mục ảnh của máy đó |
+
+Thay đổi có hiệu lực ngay, không cần mở lại app, nhưng không đổi được khi bo đang chạy. Thanh tiêu đề hiện màu cam các phần đang mô phỏng, và mọi kết quả kiểu này đều ghi SIMULATED ở Run và History. Nếu PLC là **thật** thì máy vẫn chuyển động, kể cả trong Manual.
 
 ---
 
@@ -263,9 +290,9 @@ Công tắc **Mock AI PC** trên thanh tiêu đề bật một máy AI giả có
 
 Mỗi lần mở camera, log của app (`data\logs\aoi.log`) in ra phơi sáng và gain đã nạp, để bạn kiểm tra.
 
-**Đổi FOV:** chỉnh ở tab Settings (lưu trong DB). Với PLC thật, FOV cũng phải nhập trên HMI.
+**Đổi cài đặt (Auto / Manual, FOV, thời gian chờ AI):** tab Settings → **Unlock** → nhập mật khẩu admin → sửa → **Save**. Mở lại app vẫn giữ nguyên. Tab tự khóa khi bạn chuyển sang tab khác hoặc sau 5 phút không sửa gì. Lần Unlock đầu tiên sẽ yêu cầu tạo mật khẩu. Nếu quên: đóng app rồi chạy `.venv\Scripts\python -m aoi --reset-admin-password`.
 
-**Máy AI không kết nối được:** mở cổng 8080 trên máy AOI (chạy PowerShell bằng quyền administrator):
+**Máy khác không mở được màn hình:** mở cổng 8080 trên máy AOI (chạy PowerShell bằng quyền administrator):
 
 ```powershell
 New-NetFirewallRule -DisplayName "AOI app 8080" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow
@@ -290,7 +317,16 @@ New-NetFirewallRule -DisplayName "AOI app 8080" -Direction Inbound -Protocol TCP
 | App kẹt ở CONNECTING | không tới được PLC: kiểm tra dây mạng, IP máy PC phải thuộc dải 192.168.125.x, hoặc công cụ khác đang chiếm kết nối SLMP duy nhất |
 | "PLC did not request the first capture" | PLC chưa về gốc, chưa ở chế độ tự động (D50=2), hoặc không nhận lệnh START |
 | D1800 báo LINK TIMEOUT | heartbeat không được xóa trong 3 s: app bị treo hoặc mạng bị rớt |
-| Màn Run đứng ở "Waiting for AI PC" | không có máy AI nào đang hỏi việc: bật Mock AI PC, hoặc chạy `ai_pc_kit` trên máy AI |
+| 409 "Checkpoint requires x=…, y=…" | số ảnh x, y của PLC khác model AI: sửa FOV trong Settings (hoặc kích thước bo trên HMI) |
+| 503 "Transport folders unavailable" | sai thư mục trong `transport_paths.json` trên máy AI: phải trỏ vào `aoi_images` và `done` của máy này |
+| "AOI_API_TOKEN is not set" | đặt biến môi trường (5.6) rồi mở lại app |
+| "AI PC error 404" | máy AI không có P/N này |
+| "AI PC error 409" | S/N đang được xử lý, x/y khác với máy AI, hoặc sai trạng thái; phần trong [ ] là lời báo của chính máy AI |
+| "No result from the AI PC" | không có kết quả trong thư mục được nêu ở `results_dir`: kiểm tra thư mục chia sẻ, quyền ghi và tên thư mục |
+| "already has photos" | thư mục của lần này có ảnh không rõ nguồn gốc: kiểm tra rồi chuyển đi chỗ khác |
+| "Cannot delete the photos of the stopped inspection" | ảnh đang mở ở chương trình khác: đóng lại rồi chạy lại |
+| "it needs windows_ipc v3" | máy AI đang chạy bản cũ hơn |
+| "AI PC is training a model" | chờ máy AI train xong |
 | `ModuleNotFoundError: aoi` | phải chạy từ thư mục `aoi_app` bằng `.venv\Scripts\python` |
 
 ---
@@ -299,7 +335,6 @@ New-NetFirewallRule -DisplayName "AOI app 8080" -Direction Inbound -Protocol TCP
 
 Chi tiết xem [STATUS.md](STATUS.md), mục 4. Tóm tắt:
 
-- Tên file kết quả AI và định dạng `result.json` vẫn là tạm thời (`RESULT_FILES` trong `storage.py`).
 - Chưa rõ trường nào của shopfloor chứa P/N (`integrations/shopfloor.py`).
 - Bảng thanh ghi Excel còn thiếu bit START, ALL DONE và hàng/cột.
-- Chưa test với máy AI thật đặt trên máy khác.
+- Chưa thử chạy lại cùng S/N, Stop và P/N khác với máy AI thật; các câu còn mở nằm ở STATUS.md, mục 4.

@@ -3,23 +3,28 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import Any
 
 from nicegui import app
 
-from .api import AiPresence, register_api
-from .config import AppConfig
+from . import simulation
+from .admin import Admin
+from .api import register_api
+from .config import AppConfig, PlcRegisters
 from .core.workflow import SETTING_FOV_X, SETTING_FOV_Y, Workflow
 from .db import Store
 from .devices.camera import make_camera
 from .devices.plc import MemoryBus, SlmpBus, make_plc_link
-from .integrations.shopfloor import HttpShopfloor, SimShopfloor
-from .sim.ai_sim import SimAiWorker
+from .integrations.ai_pc import HttpAiPc
+from .integrations.shopfloor import HttpShopfloor, SimShopfloor, TypedShopfloor
+from .sim.ai_sim import SimAiPc
 from .sim.plc_sim import SimPlc
 from .storage import ImageStore
 
+PLC_SHOPFLOOR_CAMERA = ("plc", "shopfloor", "camera")
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 
 
@@ -29,20 +34,25 @@ class Context:
     store: Store
     images: ImageStore
     workflow: Workflow
-    presence: AiPresence
-    sim_plc: SimPlc | None = None
-    sim_ai: SimAiWorker | None = None   # fake AI PC; runs with --sim, or when "Mock AI PC" is switched on
-    start_sim_ai: bool = False          # start the fake AI PC with the app (--sim without --no-sim-ai)
+    admin: Admin
+    sim_plc: SimPlc
+    devices: dict[str, tuple[Any, Any]]   # part -> (real, simulated)
+    mode: str = "auto"                    # auto | manual
+    fixed: frozenset[str] = frozenset()   # --sim: these parts cannot be made real
+    fixed_mode: bool = False
 
-    def set_mock_ai(self, on: bool) -> None:
-        """UI switch: let the built-in fake AI PC take the AI jobs (random defects, model "sim")."""
-        if self.sim_ai is None:
-            return
-        if on:
-            self.sim_ai.start()
-        else:
-            self.sim_ai.stop()
-        logging.getLogger("aoi").info("Mock AI PC %s", "ON" if on else "OFF")
+    def set_mode(self, mode: str, simulated: frozenset[str]) -> bool:
+        """Settings: Auto, or Manual with some parts simulated. False = a board is in work, nothing changed."""
+        if self.fixed_mode:
+            mode, simulated = "manual", (simulated | self.fixed) - (frozenset(PLC_SHOPFLOOR_CAMERA) - self.fixed)
+        wanted = simulated if mode == "manual" else frozenset()
+        now = self.workflow.simulated
+        changed = {part: self.devices[part][part in wanted] for part in wanted ^ now}
+        if not self.workflow.set_devices(wanted, changed) if changed else self.workflow.snapshot().running:
+            return False
+        self.mode = mode
+        simulation.save(self.store, mode, wanted)
+        return True
 
 
 def setup_logging(cfg: AppConfig) -> None:
@@ -56,57 +66,69 @@ def setup_logging(cfg: AppConfig) -> None:
 
 
 def build(cfg: AppConfig, with_sim_ai: bool = True) -> Context:
-    """with_sim_ai=False (--no-sim-ai): simulated machine, real AI PC worker."""
+    """with_sim_ai=False (--no-sim-ai): simulated machine, real AI PC."""
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
     setup_logging(cfg)
     store = Store(cfg.db_path)
     if store.get_setting(SETTING_FOV_X) is None:
         store.set_setting(SETTING_FOV_X, cfg.default_fov_x_mm)
         store.set_setting(SETTING_FOV_Y, cfg.default_fov_y_mm)
-    images = ImageStore(cfg.images_dir, cfg.data_dir / "thumbs", cfg.ai.shared_images_root, cfg.thumbnail_px)
+    images = ImageStore(cfg.images_dir, cfg.results_dir, cfg.data_dir / "thumbs", cfg.thumbnail_px)
 
-    sim_plc = None
-    if cfg.sim:
-        bus = MemoryBus()
-        sim_plc = SimPlc(bus, cfg.plc.registers)
-        shopfloor = SimShopfloor()
-    else:
-        bus = SlmpBus(cfg.plc.host, cfg.plc.port, cfg.plc.timeout_sec)
-        shopfloor = HttpShopfloor(cfg.shopfloor.url, cfg.shopfloor.timeout_sec)
-
-    # Fake AI PC: always available for the "Mock AI PC" switch; started at once only with --sim.
-    sim_ai = SimAiWorker(f"http://127.0.0.1:{cfg.ui.port}", images.shared_root, images.images_dir,
-                         worker="mock-ai" if not cfg.sim else "sim-ai")
-    start_sim_ai = cfg.sim and with_sim_ai
-
+    # Both kinds of every device exist from the start (nothing connects yet); Settings switches between them.
+    # The simulated PLC speaks the app protocol with the default addresses.
+    bus = MemoryBus()
+    sim_plc_cfg = replace(cfg.plc, protocol="app", registers=PlcRegisters())
+    sim_plc = SimPlc(bus, sim_plc_cfg.registers)
     mock_dir = PROJECT_DIR / "mock_images"
-    cameras = [make_camera(c, mock_dir) for c in cfg.cameras]
-    workflow = Workflow(cfg, store, make_plc_link(bus, cfg.plc), cameras, shopfloor, images)
-    return Context(cfg, store, images, workflow, AiPresence(), sim_plc, sim_ai, start_sim_ai)
+    devices = {
+        "ai": (HttpAiPc(cfg.ai.base_url, cfg.ai.token_env, cfg.ai.request_timeout_sec), SimAiPc(images)),
+        "shopfloor": (HttpShopfloor(cfg.shopfloor.url, cfg.shopfloor.timeout_sec),
+                      SimShopfloor() if cfg.sim else TypedShopfloor()),
+        "plc": (make_plc_link(SlmpBus(cfg.plc.host, cfg.plc.port, cfg.plc.timeout_sec), cfg.plc),
+                make_plc_link(bus, sim_plc_cfg)),
+        "camera": ([make_camera(c, mock_dir) for c in cfg.cameras],
+                   [make_camera(replace(c, type="sim"), mock_dir) for c in cfg.cameras]),
+    }
+
+    fixed: frozenset[str] = frozenset()
+    if cfg.sim:
+        fixed = frozenset({"plc", "shopfloor"})
+        if all(c.type == "sim" for c in cfg.cameras):  # no --real-cameras
+            fixed |= {"camera"}
+        mode, simulated = simulation.load(store, "manual", "ai")
+        simulated = fixed | (simulated & {"ai"} if with_sim_ai else frozenset())
+    else:
+        mode, simulated = simulation.load(store)
+
+    def pick(part: str) -> Any:
+        return devices[part][part in simulated]
+
+    workflow = Workflow(cfg, store, pick("plc"), pick("camera"), pick("shopfloor"), images, pick("ai"),
+                        simulated=simulated)
+    return Context(cfg, store, images, workflow, Admin(store), sim_plc, devices, mode, fixed, cfg.sim)
 
 
 def install(ctx: Context) -> None:
     """Register API, media folders, UI pages and lifecycle hooks on the NiceGUI app."""
     from .ui import register_ui  # local import: UI module needs NiceGUI page context
 
-    register_api(app, ctx.cfg, ctx.store, ctx.images, ctx.workflow, ctx.presence)
+    register_api(app, ctx.cfg, ctx.store, ctx.images, ctx.workflow)
     app.add_media_files("/media/images", ctx.images.images_dir)
+    app.add_media_files("/media/results", ctx.images.results_dir)
+    for name, folder in (("images", ctx.images.mock_images_dir), ("results", ctx.images.mock_results_dir)):
+        folder.mkdir(parents=True, exist_ok=True)
+        app.add_media_files(f"/media/mock_{name}", folder)
     app.add_media_files("/media/thumbs", ctx.images.thumbs_dir)
     register_ui(ctx)
 
     def on_startup() -> None:
-        if ctx.sim_plc:
-            ctx.sim_plc.start()
+        ctx.sim_plc.start()  # idle unless the PLC is simulated
         ctx.workflow.start()
-        if ctx.sim_ai and ctx.start_sim_ai:
-            ctx.sim_ai.start()
 
     def on_shutdown() -> None:
-        if ctx.sim_ai:
-            ctx.sim_ai.stop()
         ctx.workflow.shutdown()
-        if ctx.sim_plc:
-            ctx.sim_plc.stop()
+        ctx.sim_plc.stop()
 
     app.on_startup(on_startup)
     app.on_shutdown(on_shutdown)

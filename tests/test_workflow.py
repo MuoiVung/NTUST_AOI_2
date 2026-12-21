@@ -1,27 +1,24 @@
 from __future__ import annotations
 
-from pathlib import Path
+import threading
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from aoi.api import AiPresence, register_api
+from aoi.api import register_api
 from aoi.core.workflow import SETTING_FOV_X, SETTING_FOV_Y, StartRequest, State
 from aoi.devices.plc import words_to_dword
-from aoi.sim.ai_sim import load_kit_worker
-
-kit = load_kit_worker()  # ai_pc_kit/ai_worker.py, the code the AI PC runs
 
 
 def last_run(rig):
     return rig.store.list_runs(limit=1)[0]
 
 
-def test_full_run_creates_images_and_ai_job(rig):
+def test_full_run_creates_images(rig):
     rig.store.set_setting(SETTING_FOV_X, 40)
     rig.store.set_setting(SETTING_FOV_Y, 40)
     rig.workflow.request_start(StartRequest("SN24_TEST"))  # 160 x 120 mm -> 4 x 3 points
-    rig.wait_for(lambda: rig.store.list_runs(limit=1) and last_run(rig).status == "AI_PENDING")
+    rig.wait_for(lambda: rig.store.list_runs(limit=1) and last_run(rig).status == "DONE")
     rig.wait_state(State.IDLE)
 
     run = last_run(rig)
@@ -33,11 +30,11 @@ def test_full_run_creates_images_and_ai_job(rig):
     for i in imgs:
         assert rig.images.abs_image(i.rel_path).exists()
         assert rig.images.abs_thumb(i.thumb_rel_path).exists()
-    # agreed layout: {P/N}_{S/N}/{P/N}_{S/N}_F|B/{S/N}_r{row}c{col}.png, row/col from 1
+    # agreed layout: {P/N}_{S/N}_T|B/{S/N}_r{row}c{col}.png, row/col from 1
     assert run.folder == "PO-DEMO-24_SN24_TEST"
     paths = {i.rel_path for i in imgs}
-    assert "PO-DEMO-24_SN24_TEST/PO-DEMO-24_SN24_TEST_F/SN24_TEST_r1c1.png" in paths
-    assert "PO-DEMO-24_SN24_TEST/PO-DEMO-24_SN24_TEST_B/SN24_TEST_r3c4.png" in paths
+    assert "PO-DEMO-24_SN24_TEST_T/SN24_TEST_r1c1.png" in paths
+    assert "PO-DEMO-24_SN24_TEST_B/SN24_TEST_r3c4.png" in paths
 
     # PLC received size and FOV in 0.01 mm
     regs = rig.cfg.plc.registers
@@ -46,19 +43,16 @@ def test_full_run_creates_images_and_ai_job(rig):
     # start bit dropped at the end
     assert rig.bus.peek_words(regs.start, 1) == [0]
 
-    job = rig.store.get_ai_job_for_run(run.id)
-    assert job is not None and job.status == "PENDING"
-
 
 def test_numeric_sn_is_written_to_plc(rig):
     rig.workflow.request_start(StartRequest("123456789"))
-    rig.wait_for(lambda: rig.store.list_runs(limit=1) and last_run(rig).status == "AI_PENDING")
+    rig.wait_for(lambda: rig.store.list_runs(limit=1) and last_run(rig).status == "DONE")
     assert words_to_dword(*rig.bus.peek_words(rig.cfg.plc.registers.sn, 2)) == 123456789
 
 
 def test_manual_mode_skips_shopfloor(rig):
     rig.workflow.request_start(StartRequest("NOT-IN-MES", 50, 30))
-    rig.wait_for(lambda: rig.store.list_runs(limit=1) and last_run(rig).status == "AI_PENDING")
+    rig.wait_for(lambda: rig.store.list_runs(limit=1) and last_run(rig).status == "DONE")
     run = last_run(rig)
     assert run.manual and run.m_no == "MANUAL" and run.folder == "MANUAL_NOT-IN-MES"
     assert run.points_total == 2  # 50/40 -> 2 cols, 30/40 -> 1 row
@@ -90,89 +84,15 @@ def test_plc_connection_lost_reconnects(rig):
 
 def _client(rig):
     app = FastAPI()
-    register_api(app, rig.cfg, rig.store, rig.images, rig.workflow, AiPresence())
+    register_api(app, rig.cfg, rig.store, rig.images, rig.workflow)
     return TestClient(app)
 
 
 def _captured_board(rig, sn="C26602074"):
     rig.workflow.request_start(StartRequest(sn))
-    rig.wait_for(lambda: rig.store.list_runs(limit=1) and last_run(rig).status == "AI_PENDING")
+    rig.wait_for(lambda: rig.store.list_runs(limit=1) and last_run(rig).status == "DONE")
     rig.wait_state(State.IDLE)
     return last_run(rig)
-
-
-def test_ai_pc_round_trip_writes_5_files(rig):
-    run = _captured_board(rig)
-    client = _client(rig)
-
-    job = client.get("/api/ai/jobs/next", params={"worker": "test-ai"}).json()
-    assert client.get("/api/ai/jobs/next").status_code == 204  # nothing else waiting
-    base = "PO-DEMO-001_C26602074"
-    assert job["folder_path"].endswith(base)
-    assert job["folders"]["F"].endswith(f"{base}\\{base}_F") or job["folders"]["F"].endswith(f"{base}/{base}_F")
-    assert job["result_folder"].endswith(f"{base}_RESULT") and Path(job["result_folder"]).is_dir()
-    assert job["result_files"] == {
-        "json": f"{base}_result.json", "F_stitched": f"{base}_F_stitched.png",
-        "B_stitched": f"{base}_B_stitched.png", "F_detected": f"{base}_F_detected.png",
-        "B_detected": f"{base}_B_detected.png"}
-    assert job["image_count"] == 12 and job["board"]["rows"] == 2 and job["board"]["cols"] == 3
-
-    # "done" before the files exist: refused, job stays with the AI PC
-    r = client.post(f"/api/ai/jobs/{job['job_id']}/done")
-    assert r.status_code == 409 and len(r.json()["detail"]["missing"]) == 5
-    assert rig.store.get_ai_job(job["job_id"]).status == "IN_PROGRESS"
-
-    # what the AI PC does: run every image of F and B, write the 5 files, say done
-    assert kit.run_board(job) == "OK"
-    out = Path(job["result_folder"])
-    assert sorted(f.name for f in out.iterdir()) == sorted(job["result_files"].values())
-    r = client.post(f"/api/ai/jobs/{job['job_id']}/done")
-    assert r.status_code == 200 and r.json()["result"] == "OK"
-    assert client.post(f"/api/ai/jobs/{job['job_id']}/done").status_code == 409  # already done
-
-    detail = client.get(f"/api/runs/{run.id}").json()
-    assert detail["status"] == "DONE" and detail["result"] == "OK"
-    assert set(detail["result_files"]) == set(job["result_files"])
-    assert client.get(detail["result_files"]["F_detected"]).content[:4] == b"\x89PNG"
-    dl = client.get(detail["images"][0]["download_url"])
-    assert dl.status_code == 200 and dl.content[:4] == b"\x89PNG"
-
-
-def test_result_json_ng_marks_the_patch(rig):
-    import json
-    _captured_board(rig)
-    client = _client(rig)
-    job = client.get("/api/ai/jobs/next").json()
-    kit.run_board(job)
-    json_path = Path(job["result_folder"]) / job["result_files"]["json"]
-
-    json_path.write_text("{not json", encoding="utf-8")
-    assert client.post(f"/api/ai/jobs/{job['job_id']}/done").status_code == 422
-    json_path.write_text(json.dumps({"result": "MAYBE"}), encoding="utf-8")
-    assert client.post(f"/api/ai/jobs/{job['job_id']}/done").status_code == 422
-
-    json_path.write_text(json.dumps({
-        "result": "NG", "model_version": "v9",
-        "F": {"result": "GOOD", "defects": []},
-        "B": {"result": "NG", "defects": [{"image": "C26602074_r2c3.png", "type": "scratch",
-                                           "score": 0.9, "bbox": [10, 10, 50, 40]}]}}), encoding="utf-8")
-    assert client.post(f"/api/ai/jobs/{job['job_id']}/done").json()["result"] == "NG"
-    imgs = {(i.rel_path.split("/")[-2][-1], i.rel_path.split("/")[-1]): i
-            for i in rig.store.list_images(job["run_id"])}
-    assert imgs[("B", "C26602074_r2c3.png")].result == "NG"
-    assert imgs[("B", "C26602074_r2c3.png")].defects[0]["bbox"] == [10, 10, 50, 40]
-    assert imgs[("F", "C26602074_r2c3.png")].result == "OK"  # same file name, other side
-    assert rig.store.get_ai_job(job["job_id"]).model_version == "v9"
-
-
-def test_good_is_accepted_as_ok(rig):
-    import json
-    _captured_board(rig)
-    client = _client(rig)
-    job = client.get("/api/ai/jobs/next").json()
-    kit.run_board(job)
-    (Path(job["result_folder"]) / job["result_files"]["json"]).write_text(json.dumps({"result": "good"}))
-    assert client.post(f"/api/ai/jobs/{job['job_id']}/done").json()["result"] == "OK"
 
 
 def test_old_database_gets_new_columns(tmp_path):
@@ -190,17 +110,6 @@ def test_old_database_gets_new_columns(tmp_path):
     store = Store(db)
     assert store.get_image(1).rel_path == "a/b/x.png"
     assert store.get_image(1).thumb_rel_path is None  # column added
-
-
-def test_same_board_again_gets_new_folder(rig):
-    folders = []
-    for _ in range(2):
-        rig.workflow.request_start(StartRequest("C26602074"))
-        rig.wait_for(lambda: rig.store.list_runs(limit=1) and last_run(rig).status == "AI_PENDING"
-                     and last_run(rig).folder not in folders)
-        rig.wait_state(State.IDLE)
-        folders.append(last_run(rig).folder)
-    assert folders == ["PO-DEMO-001_C26602074", "PO-DEMO-001_C26602074_2"]
 
 
 def test_heartbeat_keeps_running_while_cameras_are_busy(rig):
@@ -228,17 +137,6 @@ def test_heartbeat_keeps_running_while_cameras_are_busy(rig):
         _time.sleep(0.2)
     release.set()
     rig.wait_state(State.IDLE, timeout=15)
-
-
-def test_abort_while_waiting_for_ai_cancels_the_job(rig):
-    run = _captured_board(rig)                        # capture done, AI job PENDING
-    rig.workflow.request_abort()
-    rig.wait_for(lambda: last_run(rig).status == "ABORTED")
-    job = rig.store.get_ai_job_for_run(run.id)
-    assert job.status == "CANCELLED"
-    assert rig.store.take_next_ai_job("ai-pc", 300) is None   # nothing left for the AI PC
-    r = _client(rig).post(f"/api/ai/jobs/{job.id}/done")      # a late answer is refused
-    assert r.status_code == 409
 
 
 def test_cameras_shoot_in_parallel_and_db_before_capture_done(rig):
@@ -274,3 +172,19 @@ def test_cameras_shoot_in_parallel_and_db_before_capture_done(rig):
     assert seen["max"] == 2                                   # TOP and BOTTOM at the same time
     n = len(rig.workflow.cameras)
     assert seen["db_rows_at_done"] == [n * (i + 1) for i in range(run.points_total)]  # DB first, then M1005
+
+
+def test_running_from_start_and_stop_works_during_the_lookup(rig):
+    """RUNNING / the Stop button follow snapshot().running: also before the run record exists."""
+    real, go = rig.workflow.shopfloor.lookup, threading.Event()
+    rig.workflow.shopfloor.lookup = lambda sn: (go.wait(5), real(sn))[1]
+    assert not rig.workflow.snapshot().running
+    rig.workflow.request_start(StartRequest("SN24_TEST"))
+    rig.wait_state(State.LOOKUP)
+    snap = rig.workflow.snapshot()
+    assert snap.running and snap.run_id is None
+    rig.workflow.request_abort()
+    go.set()
+    rig.wait_for(lambda: rig.store.list_runs(1) and rig.store.list_runs(1)[0].status == "ABORTED")
+    rig.wait_state(State.IDLE)
+    assert not rig.workflow.snapshot().running
