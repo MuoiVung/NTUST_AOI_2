@@ -30,7 +30,7 @@ from typing import Any
 
 from PIL import Image
 
-IMAGE_EXT = ".png"
+IMAGE_FORMATS = ("png", "bmp")  # both without loss; the AI PC reads both
 SIDE_SUFFIX = {"TOP": "T", "BOTTOM": "B"}  # camera side (config.yaml) -> folder suffix
 RESULT_JSON = "result.json"
 MOCK = "~mock/"  # no P/N can start like this, see safe()
@@ -58,6 +58,14 @@ class ImageStore:
         self.results_dir.mkdir(parents=True, exist_ok=True)
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
         self.thumbnail_px = thumbnail_px
+        self.set_format(IMAGE_FORMATS[0])
+
+    def set_format(self, image_format: str) -> None:
+        """Format of the next photos (Settings screen); the ones already saved keep theirs."""
+        if image_format not in IMAGE_FORMATS:
+            raise ValueError(f"photo format must be one of {IMAGE_FORMATS}, not {image_format!r}")
+        self.image_format = image_format
+        self.image_ext = f".{image_format}"
 
     # ------------------------------------------------------------------ names
     @staticmethod
@@ -76,7 +84,7 @@ class ImageStore:
 
     def image_rel_path(self, base: str, sn: str, side: str, row: int, col: int, round_no: int = 1) -> str:
         """row/col are 0-based in the app; file names start at r1c1 like the AI team's data."""
-        return f"{self.photo_folder(base, self.side_suffix(side), round_no)}/{safe(sn)}_r{row + 1}c{col + 1}{IMAGE_EXT}"
+        return f"{self.photo_folder(base, self.side_suffix(side), round_no)}/{safe(sn)}_r{row + 1}c{col + 1}{self.image_ext}"
 
     @staticmethod
     def photo_folder(base: str, suffix: str, round_no: int) -> str:
@@ -177,12 +185,15 @@ class ImageStore:
     def abs_thumb(self, rel: str) -> Path:
         return self.thumbs_dir / rel
 
-    def make_thumbnail(self, rel: str) -> str:
-        """Small JPEG for the UI; returns its path relative to thumbs/."""
+    def make_thumbnail(self, rel: str, photo: Image.Image | None = None) -> str:
+        """Small JPEG for the UI; returns its path relative to thumbs/. photo = the picture if still in memory."""
         thumb_rel = str(PurePosixPath(rel).with_suffix(".jpg"))
         src, dst = self.abs_image(rel), self.abs_thumb(thumb_rel)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        with Image.open(src) as img:
+        with (photo if photo is not None else Image.open(src)) as img:
+            step = max(1, min(img.size) // (2 * self.thumbnail_px))
+            if step > 1:  # fast and smooth first step for the big photos
+                img = img.convert("RGB").reduce(step)
             img.thumbnail((self.thumbnail_px, self.thumbnail_px))
             img.convert("RGB").save(dst, "JPEG", quality=80)
         return thumb_rel

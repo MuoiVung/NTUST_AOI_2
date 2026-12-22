@@ -12,6 +12,8 @@ One Python program runs the whole AOI machine. It:
 
 There is no Docker, no PostgreSQL, no Node.js and no separate frontend.
 
+> **What changed in each version:** [RELEASE_NOTES.md](RELEASE_NOTES.md).
+>
 > **New here? Read in this order:** [PROGRESS.md](PROGRESS.md) (what is done) → this README → [STATUS.md](STATUS.md) (where the work stands,
 > open items, gotchas) → [CLAUDE.md](CLAUDE.md) (coding rules) → the code, starting at
 > [src/aoi/core/workflow.py](src/aoi/core/workflow.py).
@@ -186,8 +188,14 @@ CONNECTING --(PLC + cameras OK)--> IDLE --(Start)--> LOOKUP --> AI_PREPARE --> S
   calls `_tick()` for the current state.
 - **Timeouts:** `plc.start_timeout_sec` (no first capture request) and `plc.move_timeout_sec`
   (no next capture request).
-- **Errors:** a camera failure or a wrong image count → `ERROR`; the operator presses Reset.
+- **Errors:** a wrong image count → `ERROR`; the operator presses Reset. A camera failure is shown at once and becomes `ERROR`
+  when the machine has finished its route (like a skipped point, below); Reset opens the camera again.
   A lost PLC connection → `CONNECTING` (automatic retry).
+- **Barcode scanner** (Honeywell 1900, USB, works like a keyboard, no driver). Auto: a scan looks up the shopfloor and starts the
+  board. Manual: a scan or typing fills in the S/N, the operator presses Start. A S/N has digits only. The cursor may be
+  anywhere on the page except in a search or Settings field; the app must be the window in front. A scan is refused while a
+  board is running, after an error (Reset first) and on the Settings tab.
+- **Connecting:** the PLC and each camera connect on their own. The header names the camera that is missing.
 - **Skipped points:** the points must come one by one, and the PLC must still be at the point after the photos were
   taken. If not, the error is shown at once and no more photos are taken, but the app keeps confirming the points so
   that the machine finishes its route; then the board becomes `ERROR`. It never gets an AI result.
@@ -276,7 +284,9 @@ Notes:
 
 - Two IDS U3-399xCP-C cameras (4504 × 4504, colour). They are found by the serial number in `config.yaml`.
 - Software trigger. At each point both cameras shoot in parallel, about 1.4 s.
-- Images are PNG, about 61 MB each.
+- Images are PNG or BMP (Settings → Camera photos), about 61 MB each. Same pixels, same size; BMP is saved about 5 times
+  faster. The AI team's readme allows both: compare the result of one board before using BMP for production.
+- The small preview is made from the photo in memory, the file is not read again.
 - **Settings** (exposure, gain, white balance…) come from `camera_settings/<side>.cset` and are loaded at
   every camera open. If the file is missing, the camera reports an error and nothing is shot with unknown
   settings.
@@ -303,13 +313,15 @@ Read-only API for other PCs: `/api/status`, `/api/runs`, `/api/runs/<id>`,
 
 ### 5.7 Auto and Manual (`simulation.py`)
 
-- **Auto:** production, every device is real.
+- **Auto:** production; a scan starts the board. PLC, cameras and AI PC are always real. Only the shopfloor may be simulated, to
+  try the whole line before the real one is connected: type P/N, length and width once in the Run tab, every scan then uses them.
+  The header shows it in orange. Turn it off for production: the app cannot see that a board has another P/N.
 - **Manual:** for trying things out. Settings has one switch for each part; what is off stays real.
 
 | Switch | When on |
 |---|---|
-| Simulate AI PC | random OK/NG; any P/N, S/N may have letters; photos and results in `mock_aoi_images` / `mock_done` |
-| Simulate shopfloor | the operator types P/N, length and width in the Run tab |
+| Simulate AI PC | random OK/NG; any P/N, photos and results in `mock_aoi_images` / `mock_done` |
+| Simulate shopfloor | S/Ns listed in `config.yaml` (`simulated_boards`) get their P/N and size from there; for others the operator types them in the Run tab |
 | Simulate PLC | the app plays the PLC; the machine does not move |
 | Simulate camera | fake photos. With the real AI PC they go to its photo folder |
 
@@ -336,7 +348,7 @@ two PLC readings, `done_off` / `done_on` = clearing / setting M1005, `..._shot`,
 preview; then one line per board in seconds. `slow PLC` = a PLC request took more than 0.2 s (network trouble). Files are
 deleted after 90 days (Settings), and the oldest ones first above 1 GB in total.
 
-**Change settings (Auto / Manual, FOV, AI wait time, days to keep log files):** Settings tab → **Unlock** → admin password → change →
+**Change settings (Auto / Manual, FOV, AI wait time, photo format, days to keep log files):** Settings tab → **Unlock** → admin password → change →
 **Save**. They are kept after a restart. The tab locks itself when you leave it or after 5 minutes without a change. The
 first Unlock asks you to choose the password. Forgotten: close the app, then run
 `.venv\Scripts\python -m aoi --reset-admin-password`.

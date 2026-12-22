@@ -81,6 +81,10 @@ thumbnail_px: 360         # size of the preview images shown in the UI
 shopfloor:
   url: http://shopfloor-host/ashx/WebAPI/Board/SerialTest/HandlerGetSerialInfo.ashx
   timeout_sec: 5
+  # Only for "Simulate shopfloor": what it answers for these S/Ns (P/N, length and width in mm), nothing to type then.
+  # Keep the quotes around the S/N. Not used with the real shopfloor.
+  simulated_boards:
+    '240062839': {pn: board14_01, length: 125, width: 85}
 
 ai:
   # The AI team's HTTP API ("windows_ipc"). The app sends stop / start / scan; the AI PC reads the

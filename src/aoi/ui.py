@@ -6,6 +6,7 @@ to the workflow. It never talks to the PLC or cameras directly.
 
 from __future__ import annotations
 
+import logging
 import shutil
 import time
 
@@ -18,14 +19,18 @@ from .core.workflow import (
     SETTING_AI_TIMEOUT,
     SETTING_FOV_X,
     SETTING_FOV_Y,
+    SETTING_IMAGE_FORMAT,
     SETTING_LOG_DAYS,
     StartRequest,
     State,
 )
 from .db import Image, Run
 from .logfiles import DEFAULT_KEEP_DAYS
-from .simulation import fov_goes_to_plc, names
-from .storage import MOCK, ImageStore
+from .scanner import SCAN_JS, SN_AREA, sn_error
+from .simulation import AUTO_PARTS, allowed, fov_goes_to_plc, names
+from .storage import IMAGE_FORMATS, MOCK, ImageStore
+
+log = logging.getLogger("aoi.ui")
 
 RESULT_COLOR = {"OK": "positive", "NG": "negative"}
 STATE_COLOR = {
@@ -215,6 +220,7 @@ def register_ui(ctx: Context) -> None:
     @ui.page("/")
     def index() -> None:
         ui.colors(primary="#1d4ed8")
+        ui.add_body_html(SCAN_JS)
         snap = wf.snapshot()
 
         # ---------------------------------------------------------- header
@@ -250,10 +256,10 @@ def register_ui(ctx: Context) -> None:
             # ------------------------------------------------------- RUN
             with ui.tab_panel(tab_run).classes("p-2"):
                 # top: board input, one horizontal line
-                with ui.card().classes("w-full py-2"):
+                with ui.card().classes(f"w-full py-2 {SN_AREA}"):
                     with ui.row().classes("w-full items-center gap-3"):
                         sn_input = ui.input("S/N (scan or type, Enter to start)").props(
-                            "outlined dense autofocus clearable").classes("w-72 text-lg")
+                            "outlined dense autofocus clearable").classes("w-72 text-lg scan-sn")
                         # simulated shopfloor: the operator types what it would answer
                         m_pn = ui.input("P/N").props("outlined dense").classes("w-40")
                         m_len = ui.number("Length (mm)", min=1, max=1000, format="%.1f").props("outlined dense") \
@@ -318,20 +324,58 @@ def register_ui(ctx: Context) -> None:
 
                 def do_start() -> None:
                     sn = (sn_input.value or "").strip()
-                    if not sn:
-                        ui.notify("Enter the S/N first", type="warning")
+                    if problem := sn_error(sn):
+                        ui.notify(problem, type="warning")
+                        return
+                    if wf.snapshot().state != State.IDLE:
+                        ui.notify("Not ready for a new board", type="warning")
                         return
                     typed = (m_pn.value or "").strip(), m_len.value, m_wid.value
-                    if "shopfloor" not in wf.simulated or (cfg.sim and not any(typed)):  # --sim has demo boards
+                    known = not cfg.sim and sn in cfg.shopfloor.simulated_boards  # like the real one: goes before typing
+                    if "shopfloor" not in wf.simulated or known or (cfg.sim and not any(typed)):  # --sim: demo boards
                         wf.request_start(StartRequest(sn))
                     elif not all(typed):
-                        ui.notify("Simulated shopfloor: type P/N, length and width", type="warning")
+                        ui.notify("Simulated shopfloor does not know this S/N: type P/N, length and width first (they stay for the next boards)", type="warning")
                         return
                     else:
                         wf.request_start(StartRequest(sn, float(m_len.value), float(m_wid.value), manual_pn=typed[0]))
                     sn_input.value = ""
 
                 sn_input.on("keydown.enter", do_start)
+
+                def on_scan(e) -> None:
+                    """Auto: a scan starts the board. Manual: it only fills in the S/N, the operator presses Start."""
+                    sn = str(e.args or "").strip()
+                    state = wf.snapshot().state
+                    problem = sn_error(sn)
+                    if not problem and tabs.value == "Settings":  # do not start the machine or lose the edits
+                        problem = f"S/N {sn} not taken: open the Run tab first"
+                    if not problem and state != State.IDLE:
+                        problem = f"S/N {sn} not taken: " + (
+                            "press Reset first" if state == State.ERROR else
+                            "PLC or camera is not connected" if state == State.CONNECTING else
+                            "the board before is not finished")
+                    if problem:
+                        sn_input.value = ""
+                        store.log(f"Scanner: {problem}", level="WARN", source="SCANNER")
+                        ui.notify(problem, type="warning")
+                        return
+                    tabs.set_value("Run")
+                    sn_input.value = sn
+                    store.log(f"Scanner: S/N {sn}", source="SCANNER")
+                    if ctx.mode == "auto":
+                        do_start()
+                    else:
+                        ui.notify(f"S/N {sn} scanned. Press Start.", type="info")
+
+                def on_keys(e) -> None:
+                    """How fast the S/N came in: tells a scanner that is not recognised from a person."""
+                    a = e.args
+                    log.info("S/N keys: %s, ms between keys %s, Enter after %s, %s",
+                             "scan" if a["scan"] else "typed or slow scanner", a["gaps"], a["enter"], a["kinds"])
+
+                ui.on("scan", on_scan)
+                ui.on("keys", on_keys)
 
             # --------------------------------------------------- HISTORY
             with ui.tab_panel(tab_hist):
@@ -412,6 +456,7 @@ def register_ui(ctx: Context) -> None:
                         switch.value = part in wf.simulated
                     ai_wait.value = wf.ai_result_timeout
                     log_days.value = store.get_float(SETTING_LOG_DAYS, DEFAULT_KEEP_DAYS)
+                    photo_format.value = ctx.images.image_format
 
                 def lock_settings() -> None:
                     if unlocked["until"]:
@@ -493,10 +538,12 @@ def register_ui(ctx: Context) -> None:
                     old = {SETTING_FOV_X: store.get_float(SETTING_FOV_X, cfg.default_fov_x_mm),
                            SETTING_FOV_Y: store.get_float(SETTING_FOV_Y, cfg.default_fov_y_mm),
                            SETTING_AI_TIMEOUT: wf.ai_result_timeout,
-                           SETTING_LOG_DAYS: store.get_float(SETTING_LOG_DAYS, DEFAULT_KEEP_DAYS)}
+                           SETTING_LOG_DAYS: store.get_float(SETTING_LOG_DAYS, DEFAULT_KEEP_DAYS),
+                           SETTING_IMAGE_FORMAT: ctx.images.image_format}
                     new = {SETTING_FOV_X: float(fov.value), SETTING_FOV_Y: float(fov.value),
                            SETTING_AI_TIMEOUT: float(ai_wait.value),
-                           SETTING_LOG_DAYS: float(log_days.value)}
+                           SETTING_LOG_DAYS: float(log_days.value),
+                           SETTING_IMAGE_FORMAT: photo_format.value}
                     chosen = frozenset(part for part, switch in sim_switches.items() if switch.value)
                     sims_before, plc_fov = wf.simulated, wf.snapshot().plc_fov
                     before = f"{ctx.mode} [{names(wf.simulated)}]"
@@ -508,14 +555,16 @@ def register_ui(ctx: Context) -> None:
                         if old[key] != value:
                             store.log(f"Settings: {key} {old[key]} -> {value}", source="SETTINGS")
                     ctx.logs.set_keep_days(new[SETTING_LOG_DAYS])
-                    after = f"{ctx.mode} [{names(chosen if ctx.mode == 'manual' else ())}]"
+                    ctx.images.set_format(new[SETTING_IMAGE_FORMAT])
+                    sims_after = allowed(ctx.mode, chosen)
+                    after = f"{ctx.mode} [{names(sims_after)}]"
                     if after != before:
                         store.log(f"Settings: mode {before} -> {after}", source="SETTINGS")
                     if ctx.mode == "auto":
-                        for switch in sim_switches.values():
-                            switch.value = False
+                        for part, switch in sim_switches.items():
+                            switch.value = part in sims_after
                     fov_changed = old[SETTING_FOV_X] != new[SETTING_FOV_X]
-                    if fov_goes_to_plc(sims_before, chosen if ctx.mode == "manual" else (), fov_changed, plc_fov):
+                    if fov_goes_to_plc(sims_before, sims_after, fov_changed, plc_fov):
                         wf.request_send_fov()
                     touch()
                     ui.notify("Settings saved", type="positive")
@@ -529,17 +578,20 @@ def register_ui(ctx: Context) -> None:
                 with ui.card().classes("w-[36rem] mt-2"):
                     ui.label("Mode").classes("font-bold")
                     mode = ui.toggle({"auto": "Auto", "manual": "Manual"}, on_change=touch).props("no-caps")
-                    ui.label("Auto: production, every device is real.").classes("text-xs text-gray-500") \
+                    ui.label("Auto: a scan starts the board. PLC, cameras and AI PC are real.").classes("text-xs text-gray-500") \
                         .bind_visibility_from(mode, "value", value="auto")
-                    with ui.column().classes("gap-0").bind_visibility_from(mode, "value", value="manual"):
+                    with ui.column().classes("gap-0"):
                         ui.label("Manual: for trying things out. Choose what is simulated; the rest is real.") \
-                            .classes("text-xs text-gray-500")
+                            .classes("text-xs text-gray-500").bind_visibility_from(mode, "value", value="manual")
                         sim_switches = {
                             part: ui.switch(text, on_change=touch).props("color=orange") for part, text in {
                                 "ai": "Simulate AI PC (random OK / NG)",
                                 "shopfloor": "Simulate shopfloor (type P/N and board size in Run)",
                                 "plc": "Simulate PLC (the machine does not move)",
                                 "camera": "Simulate camera (fake photos)"}.items()}
+                        for part, switch in sim_switches.items():
+                            if part not in AUTO_PARTS:
+                                switch.bind_visibility_from(mode, "value", value="manual")
                         fake_note = ui.label("Fake photos then go to the real AI PC and stay in its photo folder.") \
                             .classes("text-xs text-orange-600")
                     ui.label("Field of view").classes("font-bold mt-2")
@@ -549,6 +601,10 @@ def register_ui(ctx: Context) -> None:
                     ui.label("AI PC").classes("font-bold mt-2")
                     ai_wait = ui.number("Max wait for the AI result (s)", min=10, max=3600, step=10, format="%.0f",
                                         on_change=touch).classes("w-60")
+                    ui.label("Camera photos").classes("font-bold mt-2")
+                    photo_format = ui.toggle({f: f.upper() for f in IMAGE_FORMATS}, on_change=touch).props("no-caps")
+                    ui.label("Same picture and same size (61 MB). BMP is saved faster. Used from the next board on.") \
+                        .classes("text-xs text-gray-500")
                     ui.label("Log files").classes("font-bold mt-2")
                     log_days = ui.number("Delete log files after (days)", min=1, max=3650, step=1, format="%.0f",
                                          on_change=touch).classes("w-60")
@@ -612,19 +668,21 @@ def register_ui(ctx: Context) -> None:
             state_badge.text = "RUNNING" if s.running else s.state.value
             state_badge.props(f"color={'primary' if s.running else STATE_COLOR.get(s.state, 'grey')}")
             sims = s.simulated
+            off = [side for side, ok in s.cameras.items() if not ok]
+            cam_text = f"Camera {' + '.join(off)}" if off else "Cameras"   # names the one that is missing
             for chip, part, text, ok in ((plc_chip, "plc", "PLC", s.plc_connected),
-                                         (cam_chip, "camera", "Cameras", s.cameras_ready),
+                                         (cam_chip, "camera", cam_text, s.cameras_ready),
                                          (ai_chip, "ai", "AI PC", s.ai_online)):
                 color = "negative" if not ok and part != "ai" else "orange" if part in sims else \
                     "positive" if ok else "negative"
                 chip.props(f"color={color} text-color=white")
                 chip.text = f"{text} (SIM)" if part in sims else text
-            mode_badge.text = "AUTO" if ctx.mode == "auto" else \
-                "MANUAL" + (f" - simulated: {names(sims)}" if sims else " - all devices real")
+            mode_badge.text = ctx.mode.upper() + (
+                f" - simulated: {names(sims)}" if sims else "" if ctx.mode == "auto" else " - all devices real")
             mode_badge.props(f"color={'orange' if sims else 'positive' if ctx.mode == 'auto' else 'grey'}")
             for field in (m_pn, m_len, m_wid):
                 field.set_visibility("shopfloor" in sims)
-            fake_note.set_visibility(bool(sim_switches["camera"].value and not sim_switches["ai"].value))
+            fake_note.set_visibility(bool(mode.value == "manual" and sim_switches["camera"].value and not sim_switches["ai"].value))
             ai_tip.text = s.ai_text
 
             free_gb = shutil.disk_usage(cfg.images_dir).free / 1e9
@@ -635,7 +693,7 @@ def register_ui(ctx: Context) -> None:
             if unlocked["until"] and not is_unlocked():
                 lock_settings()
             admin = is_unlocked()
-            for control in (fov, ai_wait, log_days, save_btn):
+            for control in (fov, ai_wait, photo_format, log_days, save_btn):
                 control.set_enabled(admin and not s.running)
             mode.set_enabled(admin and not s.running and not ctx.fixed_mode)
             for part, switch in sim_switches.items():
@@ -669,7 +727,7 @@ def register_ui(ctx: Context) -> None:
                 if (link is not None and s.plc_connected) else ""
             dev_plc.text = f"{'CONNECTED' if s.plc_connected else 'DISCONNECTED'} - {s.state.value}" \
                 + (f" - D1800: {link_txt}" if link_txt else "")
-            dev_cam.text = "ready" if s.cameras_ready else "NOT ready"
+            dev_cam.text = ", ".join(f"{side}: {'ready' if ok else 'NOT ready'}" for side, ok in s.cameras.items())
             dev_ai.text = f"{'online' if s.ai_online else 'OFFLINE'} - {s.ai_text}"
             dev_plc_kind.text = "Simulated" if "plc" in sims else f"{cfg.plc.host}:{cfg.plc.port} (SLMP 3E)"
             dev_cam_kind.text = "Simulated" if "camera" in sims else "Real cameras"

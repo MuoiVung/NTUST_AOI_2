@@ -3,7 +3,7 @@
   GET /api/status                       machine state ("running": a board is in work)
   GET /api/runs                         list (search=, limit=)
   GET /api/runs/{run_id}                run + images + AI result
-  GET /api/runs/{run_id}/result/{key}   AI file: json, F_original, F_binary_overlay, B_original, B_binary_overlay
+  GET /api/runs/{run_id}/result/{key}   AI file: json, T_original, T_binary_overlay, B_original, B_binary_overlay
   GET /api/images/{id}/file             download one camera image
 
 The AI PC does not use this API: the app calls the AI PC (integrations/ai_pc.py).
@@ -39,7 +39,7 @@ def image_to_dict(img: Image) -> dict:
     parts = img.rel_path.split("/")
     return {
         "image_id": img.id, "path": "/".join(parts[1:]), "file": parts[-1],
-        "side": parts[-2].rsplit("_", 1)[-1],  # F | B
+        "side": ImageStore.side_suffix(img.side),  # T | B, also for repeats (folder ..._T_2)
         "row": img.row + 1, "col": img.col + 1,  # 1-based like the file names
         "width": img.width, "height": img.height, "result": img.result,
         "download_url": f"/api/images/{img.id}/file",

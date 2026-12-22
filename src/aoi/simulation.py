@@ -1,6 +1,7 @@
 """Auto / Manual: which parts of the machine are real and which are simulated.
 
-Auto   = production, everything is real.
+Auto   = production: a scan starts the board. Everything is real, only the shopfloor may be simulated (to try the
+         whole line before the shopfloor is connected).
 Manual = trying things out: an admin chooses in Settings which parts are simulated.
 --sim  = PLC, shopfloor (and cameras, unless --real-cameras) are always simulated, own data folder.
 """
@@ -12,8 +13,13 @@ from collections.abc import Iterable
 from .db import Store
 
 PARTS = {"ai": "AI PC", "shopfloor": "shopfloor", "plc": "PLC", "camera": "camera"}
+AUTO_PARTS = frozenset({"shopfloor"})  # may be simulated in Auto too; photos and verdicts are always real there
 SETTING_RUN_MODE = "run_mode"      # auto | manual
-SETTING_SIMULATED = "simulated"    # manual: "ai,plc"
+SETTING_SIMULATED = "simulated"    # "ai,plc"
+
+
+def allowed(mode: str, simulated: Iterable[str]) -> frozenset[str]:
+    return frozenset(simulated) & (AUTO_PARTS if mode == "auto" else frozenset(PARTS))
 
 
 def names(simulated: Iterable[str]) -> str:
@@ -36,9 +42,9 @@ def load(store: Store, default_mode: str = "auto", default: str = "") -> tuple[s
     if mode is None:
         mode = default_mode
     chosen = (store.get_setting(SETTING_SIMULATED, default) or "").split(",")
-    return mode, frozenset(p for p in chosen if p in PARTS) if mode == "manual" else frozenset()
+    return mode, allowed(mode, chosen)
 
 
 def save(store: Store, mode: str, simulated: Iterable[str]) -> None:
     store.set_setting(SETTING_RUN_MODE, mode)
-    store.set_setting(SETTING_SIMULATED, ",".join(p for p in PARTS if p in simulated) if mode == "manual" else "")
+    store.set_setting(SETTING_SIMULATED, ",".join(p for p in PARTS if p in allowed(mode, simulated)))

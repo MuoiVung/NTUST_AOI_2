@@ -12,6 +12,8 @@ Toàn bộ máy AOI do **một chương trình Python** điều khiển. Chươn
 
 Không dùng Docker, PostgreSQL, Node.js, và không có frontend tách riêng.
 
+> **Mỗi version đã thay đổi gì:** [RELEASE_NOTES.vi.md](RELEASE_NOTES.vi.md).
+>
 > **Người mới nên đọc theo thứ tự:** [PROGRESS.vi.md](PROGRESS.vi.md) (đã làm được gì) → README này → [STATUS.md](STATUS.md) (tiến độ, việc còn mở,
 > các lưu ý) → [CLAUDE.md](CLAUDE.md) (quy tắc viết code) → code, bắt đầu từ
 > [src/aoi/core/workflow.py](src/aoi/core/workflow.py).
@@ -179,7 +181,9 @@ CONNECTING --(PLC + camera OK)--> IDLE --(Start)--> LOOKUP --> AI_PREPARE --> SE
 
 - Luồng worker lặp lại vài chục ms một lần. Mỗi lần lặp, nó xử lý các lệnh UI trong hàng đợi, rồi gọi `_tick()` theo trạng thái hiện tại.
 - **Hết thời gian chờ:** `plc.start_timeout_sec` khi chờ yêu cầu chụp đầu tiên quá lâu; `plc.move_timeout_sec` khi chờ yêu cầu chụp kế tiếp quá lâu.
-- **Lỗi:** camera lỗi hoặc thiếu ảnh thì app chuyển sang `ERROR`, người vận hành phải bấm Reset. Mất kết nối PLC thì app chuyển về `CONNECTING` và tự thử lại.
+- **Máy quét mã** (Honeywell 1900, USB, hoạt động như bàn phím, không cần driver). Auto: quét xong app tự hỏi shopfloor và chạy bo. Manual: quét hoặc gõ để điền S/N, rồi người vận hành bấm Start. S/N chỉ gồm chữ số. Con trỏ ở đâu trên trang cũng được, trừ ô tìm kiếm và các ô trong Settings; cửa sổ app phải ở trên cùng. App không nhận mã khi đang chạy bo, khi đang báo lỗi (bấm Reset trước) và khi đang mở tab Settings.
+- **Kết nối:** PLC và từng camera kết nối riêng. Thanh trên cùng ghi rõ camera nào đang thiếu.
+- **Lỗi:** thiếu ảnh thì app chuyển sang `ERROR`, người vận hành phải bấm Reset. Camera lỗi thì app báo ngay, và chuyển sang `ERROR` khi máy đã đi hết đường (giống trường hợp bỏ qua điểm bên dưới); bấm Reset thì app mở lại camera. Mất kết nối PLC thì app chuyển về `CONNECTING` và tự thử lại.
 - **Bỏ qua điểm:** các điểm phải tới lần lượt, và chụp xong thì PLC vẫn phải còn ở đúng điểm đó. Nếu không, app báo lỗi ngay và không chụp nữa, nhưng vẫn báo "chụp xong" cho PLC để máy đi hết đường; sau đó bo chuyển sang `ERROR`. Bo này không bao giờ có kết quả AI.
 - Màn hình hiện **RUNNING** từ lúc bấm Start đến khi có kết quả AI; nút Stop chỉ bấm được trong lúc đó.
 - **Stop** chỉ dừng lượt chạy trong app (lượt chạy chuyển sang `ABORTED`). Nó **không** dừng chuyển động của PLC; muốn dừng máy thì dùng HMI hoặc nút dừng khẩn. App hỏi Yes/No trước, rồi gửi `stop` cho máy AI.
@@ -249,7 +253,8 @@ Lưu ý:
 
 - Hai camera IDS U3-399xCP-C (4504 × 4504, ảnh màu). App tìm camera theo số serial ghi trong `config.yaml`.
 - Trigger bằng phần mềm. Mỗi điểm, 2 camera chụp song song, mất khoảng 1,4 s.
-- Ảnh lưu dạng PNG, khoảng 61 MB mỗi ảnh.
+- Ảnh là PNG hoặc BMP (Settings → Camera photos), khoảng 61 MB mỗi ảnh. Hai loại giống nhau từng điểm ảnh và cùng dung lượng, nhưng BMP lưu nhanh hơn khoảng 5 lần. Tài liệu của nhóm AI cho phép cả hai: hãy so kết quả của một bo trước khi dùng BMP cho sản xuất.
+- Ảnh thu nhỏ được tạo từ ảnh trong bộ nhớ, không đọc lại file.
 - **Thông số camera** (phơi sáng, gain, cân bằng trắng…) lấy từ `camera_settings/<side>.cset` và được nạp lại mỗi lần mở camera. Thiếu file thì camera báo lỗi, để không bao giờ chụp với thông số không rõ.
 - **Mỗi lúc chỉ một chương trình được dùng camera.** Đóng IDS peak Cockpit trước khi mở app; tắt app trước khi mở Cockpit.
 
@@ -270,13 +275,13 @@ API chỉ đọc cho các máy khác gồm: `/api/status`, `/api/runs`, `/api/ru
 
 ### 5.7 Auto và Manual (`simulation.py`)
 
-- **Auto:** chạy sản xuất, mọi thiết bị đều thật.
+- **Auto:** chạy sản xuất; quét mã là chạy bo. PLC, camera và AI PC luôn là thật. Chỉ shopfloor được phép giả lập, để thử cả quy trình khi chưa nối shopfloor thật: nhập P/N, dài, rộng một lần ở tab Run, các lần quét sau dùng lại. Thanh trên cùng hiện màu cam. Khi chạy sản xuất phải tắt đi, vì app không biết bo mới có P/N khác.
 - **Manual:** để chạy thử. Settings có một công tắc cho mỗi phần; phần nào tắt công tắc thì vẫn là thiết bị thật.
 
 | Công tắc | Khi bật |
 |---|---|
-| Simulate AI PC | kết quả OK/NG ngẫu nhiên; nhận mọi P/N, S/N có chữ cũng được; ảnh và kết quả nằm trong `mock_aoi_images` / `mock_done` |
-| Simulate shopfloor | người vận hành nhập P/N, dài, rộng ở tab Run |
+| Simulate AI PC | kết quả OK/NG ngẫu nhiên; nhận mọi P/N; ảnh và kết quả nằm trong `mock_aoi_images` / `mock_done` |
+| Simulate shopfloor | S/N có trong `config.yaml` (`simulated_boards`) thì app tự lấy P/N và kích thước ở đó; S/N khác thì người vận hành nhập ở tab Run |
 | Simulate PLC | app đóng vai PLC; máy không chạy |
 | Simulate camera | ảnh giả. Nếu dùng máy AI thật thì ảnh giả vào thư mục ảnh của máy đó |
 
@@ -298,7 +303,7 @@ Mỗi lần mở camera, log của app (`data\logs\aoi-<ngày>.log`) in ra phơi
 
 **Tìm lý do một bo bị lỗi hoặc chạy chậm:** mở `data\logs\aoi-<ngày>.log` (mỗi ngày một file). Dòng có chữ `TIMING` ghi số mili giây của từng bước tại mỗi điểm: `move` = từ lúc báo "chụp xong" tới yêu cầu chụp kế tiếp, `poll_max` = khoảng cách dài nhất giữa hai lần đọc PLC, `done_off` / `done_on` = tắt / bật M1005, `..._shot`, `..._save`, `..._thumb` = chụp, lưu file, tạo ảnh thu nhỏ; cuối bo có một dòng tổng tính bằng giây. `slow PLC` = một lệnh PLC mất hơn 0,2 s (mạng có vấn đề). File log tự xóa sau 90 ngày (chỉnh trong Settings), và khi tổng vượt 1 GB thì xóa file cũ nhất trước.
 
-**Đổi cài đặt (Auto / Manual, FOV, thời gian chờ AI, số ngày giữ log):** tab Settings → **Unlock** → nhập mật khẩu admin → sửa → **Save**. Mở lại app vẫn giữ nguyên. Tab tự khóa khi bạn chuyển sang tab khác hoặc sau 5 phút không sửa gì. Lần Unlock đầu tiên sẽ yêu cầu tạo mật khẩu. Nếu quên: đóng app rồi chạy `.venv\Scripts\python -m aoi --reset-admin-password`.
+**Đổi cài đặt (Auto / Manual, FOV, thời gian chờ AI, định dạng ảnh, số ngày giữ log):** tab Settings → **Unlock** → nhập mật khẩu admin → sửa → **Save**. Mở lại app vẫn giữ nguyên. Tab tự khóa khi bạn chuyển sang tab khác hoặc sau 5 phút không sửa gì. Lần Unlock đầu tiên sẽ yêu cầu tạo mật khẩu. Nếu quên: đóng app rồi chạy `.venv\Scripts\python -m aoi --reset-admin-password`.
 
 **Máy khác không mở được màn hình:** mở cổng 8080 trên máy AOI (chạy PowerShell bằng quyền administrator):
 

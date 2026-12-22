@@ -35,6 +35,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
 from ..config import CameraConfig
 from .camera import CameraError, publish, temp_path
 
@@ -277,12 +279,15 @@ class IdsCamera:
         t1 = time.perf_counter()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = temp_path(path)
+        photo = Image.fromarray(img.to_numpy_array())
         suffix = path.suffix.lower()
         if suffix in (".png", ".bmp", ".tiff"):
             img.save(str(tmp))  # IDS writer, fast
         else:  # .jpg etc.: PIL, quality 95
-            from PIL import Image
-            Image.fromarray(img.to_numpy_array()).save(tmp, quality=95)
+            photo.save(tmp, quality=95)
+        if suffix == ".bmp" and tmp.stat().st_size < img.width * img.height * 3:
+            raise CameraError(f"{self.id}: {path.name} was not written completely (disk full?)")
+        self.photo = photo
         publish(tmp, path)  # the AI PC never sees a half-written file
         self.timing = {"shot": (t1 - t0) * 1000, "save": (time.perf_counter() - t1) * 1000}
         return img.width, img.height

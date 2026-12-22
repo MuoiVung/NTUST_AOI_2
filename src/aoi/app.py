@@ -13,7 +13,7 @@ from . import logfiles, simulation
 from .admin import Admin
 from .api import register_api
 from .config import AppConfig, PlcRegisters
-from .core.workflow import SETTING_FOV_X, SETTING_FOV_Y, SETTING_LOG_DAYS, Workflow
+from .core.workflow import SETTING_FOV_X, SETTING_FOV_Y, SETTING_IMAGE_FORMAT, SETTING_LOG_DAYS, Workflow
 from .db import Store
 from .devices.camera import make_camera
 from .devices.plc import MemoryBus, SlmpBus, make_plc_link
@@ -21,7 +21,7 @@ from .integrations.ai_pc import HttpAiPc
 from .integrations.shopfloor import HttpShopfloor, SimShopfloor, TypedShopfloor
 from .sim.ai_sim import SimAiPc
 from .sim.plc_sim import SimPlc
-from .storage import ImageStore
+from .storage import IMAGE_FORMATS, ImageStore
 
 PLC_SHOPFLOOR_CAMERA = ("plc", "shopfloor", "camera")
 PROJECT_DIR = Path(__file__).resolve().parents[2]
@@ -42,10 +42,10 @@ class Context:
     fixed_mode: bool = False
 
     def set_mode(self, mode: str, simulated: frozenset[str]) -> bool:
-        """Settings: Auto, or Manual with some parts simulated. False = a board is in work, nothing changed."""
+        """Settings: Auto or Manual, and what is simulated (Auto: at most the shopfloor). False = a board is in work, nothing changed."""
         if self.fixed_mode:
             mode, simulated = "manual", (simulated | self.fixed) - (frozenset(PLC_SHOPFLOOR_CAMERA) - self.fixed)
-        wanted = simulated if mode == "manual" else frozenset()
+        wanted = simulation.allowed(mode, simulated)
         now = self.workflow.simulated
         changed = {part: self.devices[part][part in wanted] for part in wanted ^ now}
         if not self.workflow.set_devices(wanted, changed) if changed else self.workflow.snapshot().running:
@@ -65,6 +65,7 @@ def build(cfg: AppConfig, with_sim_ai: bool = True) -> Context:
         store.set_setting(SETTING_FOV_X, cfg.default_fov_x_mm)
         store.set_setting(SETTING_FOV_Y, cfg.default_fov_y_mm)
     images = ImageStore(cfg.images_dir, cfg.results_dir, cfg.data_dir / "thumbs", cfg.thumbnail_px)
+    images.set_format(store.get_setting(SETTING_IMAGE_FORMAT, IMAGE_FORMATS[0]))
 
     # Both kinds of every device exist from the start (nothing connects yet); Settings switches between them.
     # The simulated PLC speaks the app protocol with the default addresses.
@@ -75,7 +76,7 @@ def build(cfg: AppConfig, with_sim_ai: bool = True) -> Context:
     devices = {
         "ai": (HttpAiPc(cfg.ai.base_url, cfg.ai.token_env, cfg.ai.request_timeout_sec), SimAiPc(images)),
         "shopfloor": (HttpShopfloor(cfg.shopfloor.url, cfg.shopfloor.timeout_sec),
-                      SimShopfloor() if cfg.sim else TypedShopfloor()),
+                      SimShopfloor() if cfg.sim else TypedShopfloor(cfg.shopfloor.simulated_boards)),
         "plc": (make_plc_link(SlmpBus(cfg.plc.host, cfg.plc.port, cfg.plc.timeout_sec), cfg.plc),
                 make_plc_link(bus, sim_plc_cfg)),
         "camera": ([make_camera(c, mock_dir) for c in cfg.cameras],

@@ -156,3 +156,23 @@ def test_wrong_number_read_once_is_ignored(board):
     board.link.read_status = read
     run = board.run()
     assert wrong and run.status == "DONE"
+
+
+def test_camera_failure_does_not_leave_the_machine_waiting(board):
+    """The PLC waits for M1005 at every point: it gets it also after the failure, and goes home."""
+    cam = board.wf.cameras[1]
+    real, opened = cam.capture, []
+
+    def broken(path):
+        if "r1c2" in path.name:
+            cam.close()                          # like ids_camera.py: must be opened again
+            raise RuntimeError("no image")
+        return real(path)
+    cam.capture = broken
+    run = board.run()
+    assert run.status == "ERROR" and run.error == "Camera BOTTOM failed at r1c2: no image"
+    assert board.ladder.finished.is_set() and board.store.count_images(run.id) == 2 and run.result is None
+    cam.capture, open_ = real, cam.open
+    cam.open = lambda: (opened.append(1), open_())
+    board.wf.request_reset()
+    assert board.run().status == "DONE" and opened == [1]

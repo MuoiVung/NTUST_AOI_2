@@ -96,6 +96,7 @@ def test_same_board_again_gets_its_own_photo_and_result_folders(scan_rig):
     client = TestClient(app)
     for run in (first, second):                                      # every inspection keeps its own pictures
         d = client.get(f"/api/runs/{run.id}").json()
+        assert sorted(i["side"] for i in d["images"]) == ["B"] * 6 + ["T"] * 6   # not the round number
         assert len(d["images"]) == 12 and set(d["result_files"]) == {
             "T_original", "T_binary_overlay", "B_original", "B_binary_overlay", "json"}
         assert client.get(d["result_files"]["T_original"]).content[:2] == b"\xff\xd8"

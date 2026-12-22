@@ -87,6 +87,7 @@ SETTING_FOV_X = "fov_x_mm"
 SETTING_FOV_Y = "fov_y_mm"
 SETTING_AI_TIMEOUT = "ai_result_timeout_sec"
 SETTING_LOG_DAYS = "log_keep_days"
+SETTING_IMAGE_FORMAT = "image_format"  # png | bmp
 SETTING_FOV_TO_PLC = "fov_to_plc"   # "1" once an admin has saved the FOV: from then on it is kept in the PLC
 
 AI_POLL_SEC = 0.4          # status / result polling by the worker thread
@@ -117,7 +118,7 @@ class Snapshot:
     state_text: str
     message: str
     plc_connected: bool
-    cameras_ready: bool
+    cameras: dict[str, bool]           # side -> ready
     run_id: Optional[int]
     last_run_id: Optional[int]
     points_done: int
@@ -129,6 +130,10 @@ class Snapshot:
     ai_text: str = ""
     plc_fov: Optional[float] = None   # mm, as last read from the PLC
     simulated: frozenset[str] = frozenset()   # parts that are not real now, see simulation.py
+
+    @property
+    def cameras_ready(self) -> bool:
+        return all(self.cameras.values())
 
     @property
     def running(self) -> bool:
@@ -265,7 +270,7 @@ class Workflow:
                 state_text=STATE_TEXT[self.state],
                 message=self.message,
                 plc_connected=self.plc.connected,
-                cameras_ready=all(self._cam_ready(c) for c in self.cameras),
+                cameras={c.side: self._cam_ready(c) for c in self.cameras},
                 run_id=self.run_id,
                 last_run_id=self.last_run_id,
                 points_done=self.points_done,
@@ -438,7 +443,9 @@ class Workflow:
                 if self.state == State.ERROR:
                     with self._lock:
                         self.error = ""
-                    self._set(State.IDLE if self.plc.connected else State.CONNECTING)
+                    # a camera that failed is opened again first
+                    ready = self.plc.connected and all(self._cam_ready(c) for c in self.cameras)
+                    self._set(State.IDLE if ready else State.CONNECTING)
 
     def _swap_devices(self, simulated: frozenset[str], devices: dict[str, Any]) -> None:
         """Worker thread only, no board in work. PLC and cameras then connect like at program start."""
@@ -485,27 +492,40 @@ class Workflow:
             self._photo_cleanup()
 
     def _tick_connecting(self) -> None:
+        """PLC and every camera on their own: one that fails does not hide the state of the others."""
         if self.clock() < self.next_connect_at:
             return
-        try:
-            for cam in self.cameras:
-                if not self._cam_ready(cam):
+        failed = []
+        # cameras first: opening them holds up the heartbeat (3 s seen), the PLC would report a lost PC
+        for cam in self.cameras:
+            if self._stop.is_set():
+                return
+            if not self._cam_ready(cam):
+                try:
                     cam.open()
-            self.plc.connect()
-            self.plc.clear_start()
-            self.plc.set_capture_done(False)
-        except Exception as exc:
-            self.plc.close()
+                except Exception as exc:
+                    failed.append(f"Camera {cam.side}: {exc}")
+        if not self.plc.connected:
+            try:
+                self.plc.connect()
+                self.plc.clear_start()
+                self.plc.set_capture_done(False)
+                self._event(f"PLC connected ({self.cfg.plc.host}:{self.cfg.plc.port})" if "plc" not in self.simulated
+                            else "Simulated PLC connected")
+                self._sync_fov()
+            except Exception as exc:
+                self.plc.close()
+                failed.append(f"PLC: {exc}")
+        if failed:
             self._schedule_reconnect()
+            text = f"Not connected - {' / '.join(failed)}; retry #{self.connect_attempts}"
+            log.warning(text)
             with self._lock:
-                self.message = f"Connect failed ({exc}); retry #{self.connect_attempts}"
+                self.message = text
             return
         self.connect_attempts = 0
         with self._lock:
             self.error = ""
-        self._event(f"PLC connected ({self.cfg.plc.host}:{self.cfg.plc.port})" if "plc" not in self.simulated
-                    else "Simulated PLC connected")
-        self._sync_fov()
         self._set(State.IDLE)
 
     def _sync_fov(self) -> bool:
@@ -923,21 +943,24 @@ class Workflow:
         # 1. all cameras at the same time (one short-lived thread each): trigger, save file, thumbnail
         def shoot(cam: Camera) -> tuple[str, str, int, int, dict[str, float]]:
             rel = self.images.image_rel_path(self.run_folder, self.run_sn, cam.side, row, col, self.round_no)
+            cam.photo = None
             w, h = cam.capture(self.images.abs_image(rel))
+            photo, cam.photo = cam.photo, None
             t0 = time.perf_counter()
-            thumb = self.images.make_thumbnail(rel)
+            thumb = self.images.make_thumbnail(rel, photo)
             return rel, thumb, w, h, {**getattr(cam, "timing", {}), "thumb": _ms(t0)}
 
         futures = {cam: self._shooter.submit(shoot, cam) for cam in self.cameras}
-        shots = {}
+        shots, failed = {}, []
         for cam, fut in futures.items():
             try:
                 shots[cam] = fut.result()
             except Exception as exc:
-                for other in futures.values():
-                    other.cancel()
-                self._fail(f"Camera {cam.id} failed at r{row}c{col}: {exc}")
-                return
+                failed.append(f"Camera {cam.side} failed at r{row + 1}c{col + 1}: {exc}")
+        if failed:
+            self._spoil_board(" / ".join(failed))
+            self._pass_point(index)
+            return
         # 2. every picture is on disk -> write them to the DB, all or none
         t0 = time.perf_counter()
         self.store.add_images([dict(run_id=self.run_id, side=cam.side, point_index=index, row=row, col=col,

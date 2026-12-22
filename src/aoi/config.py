@@ -85,6 +85,7 @@ def _camera(c: dict[str, Any], base: Path = Path(".")) -> CameraConfig:
 class ShopfloorConfig:
     url: str = ""
     timeout_sec: float = 5.0
+    simulated_boards: dict[str, tuple[str, float, float]] = field(default_factory=dict)  # S/N -> P/N, length, width
 
 
 @dataclass
@@ -189,6 +190,13 @@ def load_config(path: str | Path | None, sim: bool = False, real_cameras: bool =
 
     sf = raw.get("shopfloor", {})
     cfg.shopfloor = ShopfloorConfig(url=sf.get("url", ""), timeout_sec=float(sf.get("timeout_sec", 5)))
+    for sn, board in (sf.get("simulated_boards") or {}).items():
+        if not isinstance(sn, str):  # YAML would change 0123 into 83
+            raise ValueError(f"config.yaml: simulated_boards: put the S/N {sn} in quotes")
+        try:
+            cfg.shopfloor.simulated_boards[sn] = (str(board["pn"]), float(board["length"]), float(board["width"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"config.yaml: simulated_boards: {sn} needs pn, length and width") from exc
 
     ai = raw.get("ai", {})
     cfg.ai = AiConfig(

@@ -43,7 +43,7 @@ def test_fov_is_not_written_while_the_plc_moves(rig):
     rig.workflow.request_send_fov()
     rig.wait_for(lambda: any("PLC is moving" in e for e in rig.workflow.snapshot().events))
     assert rig.workflow.plc.read_fov() == 0
-    rig.workflow.request_start(StartRequest("SN24_TEST"))           # and no board with the wrong FOV
+    rig.workflow.request_start(StartRequest("250052824"))           # and no board with the wrong FOV
     rig.wait_state(State.ERROR)
     assert "FOV" in rig.workflow.snapshot().error
 
@@ -61,7 +61,7 @@ def test_real_plc_fov_register():
 
 def test_run_remembers_how_it_was_inspected(rig):
     rig.ai.is_mock = True
-    rig.workflow.request_start(StartRequest("SN24_TEST"))
+    rig.workflow.request_start(StartRequest("250052824"))
     rig.wait_for(lambda: rig.store.list_runs(1) and rig.store.list_runs(1)[0].status == "DONE")
     run = rig.store.list_runs(1)[0]
     assert (run.barcode_mode, run.mock_ai, run.grid_x, run.grid_y) == ("test", True, 4, 3)
@@ -70,6 +70,7 @@ def test_run_remembers_how_it_was_inspected(rig):
 def test_mock_ai_pc_has_its_own_folders(rig):
     """A S/N tried with the Mock AI PC is still a first inspection for the real one."""
     def inspect(mock):
+        rig.ai.stop()                    # else its thread can look at the mock folder and the real one in one go
         rig.ai.is_mock = mock
         n = len(rig.store.list_runs())
         rig.workflow.request_start(StartRequest("250052892"))

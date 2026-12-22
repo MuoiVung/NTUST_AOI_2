@@ -45,7 +45,9 @@ def publish(tmp: Path, path: Path, wait_sec: float = 3.0) -> None:
 class Camera(Protocol):
     id: str
     side: str
-    # optional: timing = {"shot": ms, "save": ms} of the last capture, for the log
+    # optional, about the last capture:
+    #   timing = {"shot": ms, "save": ms}, for the log
+    #   photo = PIL image, so that the preview is made without reading the big file again (the workflow clears it)
 
     def open(self) -> None: ...
     def close(self) -> None: ...
@@ -93,6 +95,7 @@ class SimCamera:
         t1 = time.perf_counter()
         img.save(tmp, quality=90)
         publish(tmp, path)
+        self.photo = img
         self.timing = {"shot": (t1 - t0) * 1000, "save": (time.perf_counter() - t1) * 1000}
         return img.size
 

@@ -17,7 +17,7 @@ def last_run(rig):
 def test_full_run_creates_images(rig):
     rig.store.set_setting(SETTING_FOV_X, 40)
     rig.store.set_setting(SETTING_FOV_Y, 40)
-    rig.workflow.request_start(StartRequest("SN24_TEST"))  # 160 x 120 mm -> 4 x 3 points
+    rig.workflow.request_start(StartRequest("250052824"))  # 160 x 120 mm -> 4 x 3 points
     rig.wait_for(lambda: rig.store.list_runs(limit=1) and last_run(rig).status == "DONE")
     rig.wait_state(State.IDLE)
 
@@ -31,10 +31,10 @@ def test_full_run_creates_images(rig):
         assert rig.images.abs_image(i.rel_path).exists()
         assert rig.images.abs_thumb(i.thumb_rel_path).exists()
     # agreed layout: {P/N}_{S/N}_T|B/{S/N}_r{row}c{col}.png, row/col from 1
-    assert run.folder == "PO-DEMO-24_SN24_TEST"
+    assert run.folder == "PO-DEMO-24_250052824"
     paths = {i.rel_path for i in imgs}
-    assert "PO-DEMO-24_SN24_TEST_T/SN24_TEST_r1c1.png" in paths
-    assert "PO-DEMO-24_SN24_TEST_B/SN24_TEST_r3c4.png" in paths
+    assert "PO-DEMO-24_250052824_T/250052824_r1c1.png" in paths
+    assert "PO-DEMO-24_250052824_B/250052824_r3c4.png" in paths
 
     # PLC received size and FOV in 0.01 mm
     regs = rig.cfg.plc.registers
@@ -68,7 +68,7 @@ def test_unknown_sn_goes_to_error_and_reset_recovers(rig):
 
 def test_abort_stops_run(rig):
     rig.sim_plc.move_time_sec = 0.3
-    rig.workflow.request_start(StartRequest("SN24_TEST"))
+    rig.workflow.request_start(StartRequest("250052824"))
     rig.wait_state(State.CAPTURING)
     rig.workflow.request_abort()
     rig.wait_state(State.IDLE)
@@ -88,7 +88,7 @@ def _client(rig):
     return TestClient(app)
 
 
-def _captured_board(rig, sn="C26602074"):
+def _captured_board(rig, sn="26602074"):
     rig.workflow.request_start(StartRequest(sn))
     rig.wait_for(lambda: rig.store.list_runs(limit=1) and last_run(rig).status == "DONE")
     rig.wait_state(State.IDLE)
@@ -179,7 +179,7 @@ def test_running_from_start_and_stop_works_during_the_lookup(rig):
     real, go = rig.workflow.shopfloor.lookup, threading.Event()
     rig.workflow.shopfloor.lookup = lambda sn: (go.wait(5), real(sn))[1]
     assert not rig.workflow.snapshot().running
-    rig.workflow.request_start(StartRequest("SN24_TEST"))
+    rig.workflow.request_start(StartRequest("250052824"))
     rig.wait_state(State.LOOKUP)
     snap = rig.workflow.snapshot()
     assert snap.running and snap.run_id is None

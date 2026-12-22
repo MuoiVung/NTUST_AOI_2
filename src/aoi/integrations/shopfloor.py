@@ -79,9 +79,16 @@ class HttpShopfloor:
 
 
 class TypedShopfloor:
-    """Simulated shopfloor of the real app (Manual): the operator types P/N and board size, nothing is invented."""
+    """Simulated shopfloor of the real app (Manual or Auto): the operator types P/N and board size, nothing is invented.
+    boards (config.yaml, simulated_boards): S/Ns it knows, S/N -> P/N, length, width."""
+
+    def __init__(self, boards: dict[str, tuple[str, float, float]] | None = None):
+        self.boards = boards or {}
 
     def lookup(self, sn: str) -> ProductInfo:
+        if sn in self.boards:
+            p_no, length, width = self.boards[sn]
+            return ProductInfo(sn=sn, m_no="SIMULATED", p_no=p_no, model="", length_mm=length, width_mm=width)
         raise ShopfloorError("simulated: type P/N, length and width")
 
     def ping(self) -> bool:
@@ -92,9 +99,9 @@ class SimShopfloor:
     """Same rules as the old shopfloor simulator."""
 
     FIXTURE = {
-        "C26602074": ("MO-DEMO-001", "PO-DEMO-001", "DUO-AOI-DEMO-BOARD", 84, 55),
-        "BOARD_A_V2": ("MO-DEMO-002", "PO-DEMO-002", "DEMO-BOARD-A", 120, 80),
-        "SN24_TEST": ("MO-DEMO-24", "PO-DEMO-24", "LARGE-BOARD-24-IMAGES", 160, 120),
+        "26602074": ("MO-DEMO-001", "PO-DEMO-001", "DUO-AOI-DEMO-BOARD", 84, 55),
+        "26602080": ("MO-DEMO-002", "PO-DEMO-002", "DEMO-BOARD-A", 120, 80),
+        "250052824": ("MO-DEMO-24", "PO-DEMO-24", "LARGE-BOARD-24-IMAGES", 160, 120),
     }
 
     def lookup(self, sn: str) -> ProductInfo:

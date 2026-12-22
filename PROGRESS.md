@@ -1,6 +1,6 @@
 # Progress – what is done so far
 
-**English** · [Tiếng Việt](PROGRESS.vi.md) · Updated **2026-12-11**
+**English** · [Tiếng Việt](PROGRESS.vi.md) · Updated **2026-12-22**
 
 This file is for someone new to the project. It answers three questions:
 
@@ -47,7 +47,7 @@ Legend: ✅ done and tested · 🟡 done, needs more testing or tuning · ⏳ no
 | Real AI model | 🟡 | on the AI PC (AI team) |
 | More tests with the real AI PC | 🟡 | still to try: same S/N again, Stop / closing while running, another P/N |
 | AI result files / `result.json` format | ✅ | from the AI team's sample |
-| Automated tests | ✅ | `pytest`: 66 tests, all pass, all in simulation |
+| Automated tests | ✅ | `pytest`: 91 tests, all pass, all in simulation |
 | Copy images to NAS/server, DB changes for production | ⏳ | only discussed (`docs/thao_luan/02`, `03`) |
 | Package as one .exe | ⏳ | optional |
 
@@ -145,6 +145,10 @@ Legend: ✅ done and tested · 🟡 done, needs more testing or tuning · ⏳ no
   finishes its route and the board gets no AI result.
 - One log file per day with the time of every step; days to keep are set in Settings (90).
 - Original photos are kept for the newest 5 boards only; result, stitched images and previews always stay.
+- Faster capture: preview made from memory; photos as BMP possible (Settings; tried with the AI PC: 1.9 s per point instead of 4.1 s).
+- Auto can run with a simulated shopfloor (P/N and size typed once).
+- Barcode scanner: Auto starts the board by itself, Manual fills in the S/N; digits only.
+- A camera failure no longer leaves the machine waiting in the middle of a board; PLC and cameras show their own state.
 - First real board with the new version 2026-12-22 (3x2, NG, no false alarm); photo clean-up of 5 boards tested in simulation.
 
 ---

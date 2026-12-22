@@ -9,7 +9,7 @@ import pytest
 
 from aoi import simulation
 from aoi.app import build
-from aoi.config import AppConfig, CameraConfig
+from aoi.config import AppConfig, CameraConfig, load_config
 from aoi.core.workflow import StartRequest, State
 from aoi.db import Store
 from aoi.devices.camera import CameraError
@@ -85,7 +85,11 @@ def test_auto_is_all_real_and_manual_swaps_without_a_restart(make):
     assert run.folder.startswith("~mock/")
 
     wait(lambda: not wf.snapshot().running, ctx)
-    assert ctx.set_mode("auto", ALL)                                 # Auto ignores and clears the switches
+    assert ctx.set_mode("auto", ALL)                                 # Auto: at most the shopfloor
+    wait(lambda: wf.simulated == {"shopfloor"}, ctx)
+    assert simulation.load(ctx.store) == ("auto", frozenset({"shopfloor"}))
+    assert wf.shopfloor is ctx.devices["shopfloor"][1] and wf.ai is ctx.devices["ai"][0]
+    assert ctx.set_mode("auto", frozenset())
     wait(lambda: wf.simulated == frozenset(), ctx)
     wait(lambda: wf.snapshot().state == State.CONNECTING, ctx)
     assert simulation.load(ctx.store) == ("auto", frozenset())
@@ -113,6 +117,36 @@ def test_mode_is_kept_and_not_changed_while_a_board_runs(make):
     assert ctx.mode == "manual" and simulation.load(ctx.store) == ("manual", ALL)
     again = make()                                                   # next program start
     assert again.mode == "manual" and again.workflow.simulated == ALL
+
+
+def test_auto_with_simulated_shopfloor_is_kept_after_a_restart(make):
+    ctx = make()
+    assert ctx.set_mode("auto", frozenset({"shopfloor"}))
+    again = make()
+    assert (again.mode, again.workflow.simulated) == ("auto", {"shopfloor"})
+    ctx.store.set_setting(simulation.SETTING_SIMULATED, "ai,plc,shopfloor")   # not even from an old database
+    assert simulation.load(ctx.store) == ("auto", frozenset({"shopfloor"}))
+
+
+def test_simulated_shopfloor_knows_the_boards_of_the_config(make):
+    ctx = make()
+    ctx.devices["shopfloor"][1].boards = {"240062839": ("board14_01", 84.0, 60.0)}
+    ctx.set_mode("manual", ALL)
+    wait(lambda: ctx.workflow.snapshot().state == State.IDLE, ctx)
+    ctx.workflow.request_start(StartRequest("240062839"))             # only the S/N, like a scan in Auto
+    wait(lambda: ctx.store.list_runs(1) and ctx.store.list_runs(1)[0].status in ("DONE", "ERROR"), ctx)
+    run = ctx.store.list_runs(1)[0]
+    assert (run.status, run.p_no, run.pcb_length_mm, run.pcb_width_mm) == ("DONE", "board14_01", 84, 60)
+
+
+def test_simulated_boards_in_config(tmp_path):
+    def load(line):
+        (tmp_path / "c.yaml").write_text("shopfloor:\n  simulated_boards:\n    " + line)
+        return load_config(tmp_path / "c.yaml").shopfloor.simulated_boards
+    assert load("'0123': {pn: P1, length: 125, width: 85}") == {"0123": ("P1", 125.0, 85.0)}
+    for wrong in ("0123: {pn: P1, length: 125, width: 85}", "'0123': {pn: P1, length: 125}", "'0123': P1"):
+        with pytest.raises(ValueError):
+            load(wrong)
 
 
 def test_sim_option_never_reaches_the_real_machine(make):
