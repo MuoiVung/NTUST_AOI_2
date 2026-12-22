@@ -47,7 +47,7 @@ Legend: ✅ done and tested · 🟡 done, needs more testing or tuning · ⏳ no
 | Real AI model | 🟡 | on the AI PC (AI team) |
 | More tests with the real AI PC | 🟡 | still to try: same S/N again, Stop / closing while running, another P/N |
 | AI result files / `result.json` format | ✅ | from the AI team's sample |
-| Automated tests | ✅ | `pytest`: 53 tests, all pass, all in simulation |
+| Automated tests | ✅ | `pytest`: 66 tests, all pass, all in simulation |
 | Copy images to NAS/server, DB changes for production | ⏳ | only discussed (`docs/thao_luan/02`, `03`) |
 | Package as one .exe | ⏳ | optional |
 
@@ -138,6 +138,14 @@ Legend: ✅ done and tested · 🟡 done, needs more testing or tuning · ⏳ no
 - Each run also stores which parts were simulated, and the grid. Low disk space shows a warning.
 - Yes/No warning on Stop or when closing the app before the AI has finished; closing sends `stop`.
 - The old "AI PC asks for jobs" API was removed; `ai_pc_kit/` is obsolete.
+
+### 3.8 2026-12-22 – safer capture, log files, disk space
+
+- A skipped point, or a machine that moves while the photos are taken, is found and shown at once; the machine still
+  finishes its route and the board gets no AI result.
+- One log file per day with the time of every step; days to keep are set in Settings (90).
+- Original photos are kept for the newest 5 boards only; result, stitched images and previews always stay.
+- First real board with the new version 2026-12-22 (3x2, NG, no false alarm); photo clean-up of 5 boards tested in simulation.
 
 ---
 

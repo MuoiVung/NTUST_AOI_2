@@ -1,6 +1,6 @@
 # STATUS - read this first when continuing in a new session
 
-Updated: 2026-12-21. Code, layout and contract details: `README.md` (English) / `README.vi.md` (Vietnamese,
+Updated: 2026-12-22. Code, layout and contract details: `README.md` (English) / `README.vi.md` (Vietnamese,
 same content - keep both in step), `ai_pc_kit/README.md`, `CLAUDE.md`.
 Progress for newcomers (what is done, timeline, who does what): `PROGRESS.md` / `PROGRESS.vi.md` - update both too.
 Repo: https://github.com/MuoiVung/NTUST_AOI_2 (branch `main`). Background: `docs/` (pipeline diagram,
@@ -40,7 +40,7 @@ The team "vibe codes": keep it simple, one program, easy to maintain. No Docker,
 | AI PC link (`integrations/ai_pc.py`, windows_ipc API) | done 2026-12-21, works with the real AI PC (first boards) |
 | `ai_pc_kit/` | obsolete (old pull design), can be deleted |
 | Operator UI: Run / History / Devices / Settings, AI result panel (detected/stitched F+B) | done |
-| Tests | `.venv\Scripts\python -m pytest` -> **53 passed** |
+| Tests | `.venv\Scripts\python -m pytest` -> **66 passed** |
 | Auto / Manual (`simulation.py`, Settings) | Manual: AI PC, shopfloor, PLC, camera each real or simulated, swapped live (`Workflow._swap_devices`). Used with only the shopfloor simulated, the rest real |
 | Real PLC (protocol `excel`, `ExcelPlcLink`) | **first full board done 2026-12-11**: 9 points, 18 real images, M1000/M1005 handshake, START pulse M10 |
 | Real AI PC | **first 2 boards done 2026-12-21** (real PLC, cameras and AI PC; P/N `board14_01`, 3x2, FOV 55): one NG, one OK, ~7 s from the last photo to the result; second board with scan only |
@@ -65,6 +65,13 @@ The team "vibe codes": keep it simple, one program, easy to maintain. No Docker,
   restart (`Workflow._sync_fov`). The Excel has no writable FOV register: ask the PLC team to add D990. Not tried on
   the real PLC yet; the real DB still holds 40 mm while the ladder starts with 55.
 - Settings need the admin password (one password, no accounts); auto-lock on leaving the tab or after 5 min.
+- **Original photos are kept for the newest 5 boards** (user, 2026-12-22, `keep_photos_boards`; the oldest go when the 6th has its result; replaces "photos of finished rounds are
+  never deleted"): OK and NG, also with the simulated AI PC. `Workflow._delete_photos`, column `runs.photos_deleted` (NULL = kept,
+  0 = goes when newer boards come, 1 = deleted). Boards finished before that date have NULL and are not touched. Off: config.yaml.
+- **Skipped point / PLC moved during the photos** (2026-12-22): error at once, but the app keeps sending M1005 so that the machine
+  finishes its route (`Workflow._spoil_board`), else it would wait in the middle of the board. Idea from `..\optimization` (other
+  developer's version, based on our code of 2026-12-11: its new PLC protocol and hardware setup screen are NOT taken over).
+- Log files: one per day, days to keep in Settings (user: default 90).
 - One board at a time: a run is active until its AI result (own choice, the AI readme recommends it).
 - Two shared folders under `%USERPROFILE%\Desktop\AIPC_IPC_Testing`:
   ```
@@ -81,6 +88,10 @@ The team "vibe codes": keep it simple, one program, easy to maintain. No Docker,
 
 ## 4. Open items (next steps)
 
+0. **To try on the real machine** (2026-12-22): one 3x2 board (S/N 20261222001) ran without false alarm; still a 3x3 board and 6 boards in a row
+   (photos of the first deleted). TIMING of that board: ~4.1 s per point = move 0.95, shot 0.5, save 1.75, preview 1.0. Faster saving
+   (measured here, 2 photos in parallel: BMP 0.09 s / 61 MB, PNG level 1 1.5 s / 45 MB, PNG level 3 2.2 s / 30 MB).
+   Tell the AI team that the photos disappear after 5 boards (training needs them: `keep_photos_boards: all`).
 1. **Ask the AI team** (repeat rounds, Stop and errors are only tested against `sim/ai_sim.py`):
    - Is `result.json` written last? (paths are in `transport_paths.json` on the AI PC; first runs worked)
    - v3 can also TRAIN a new P/N from this PC (`train`, readme_training_en.md): not built. It takes ALL photos of the P/N in

@@ -75,10 +75,11 @@ quét S/N  --->  1 tra shopfloor (P/N, kích thước PCB)
                 4 lặp cho từng điểm:               <---    "chụp đi" (M1000)
                     2 camera chụp SONG SONG
                     lưu file -> ghi DB  ------------------------------->  tự đọc ảnh
+                    PLC còn ở đúng điểm này?
                     "chụp xong" (M1005)            --->    chạy tới điểm kế
                 5 PLC xong -> kiểm tra số ảnh
                 6 chờ kết quả mới                  <----------------- ghi done\{P/N}\{ID}\
-                7 đọc result.json, lưu OK/NG
+                7 đọc result.json, lưu OK/NG, xóa ảnh gốc của bo cũ
                 8 hiện kết quả ở tab Run + History
 ```
 
@@ -133,6 +134,7 @@ src/aoi/
   integrations/shopfloor.py  tra shopfloor bằng S/N qua HTTP + shopfloor mô phỏng
   admin.py                   mật khẩu admin của tab Settings (chỉ lưu dạng băm)
   db.py                      các bảng SQLite (SQLAlchemy) và mọi câu truy vấn
+  logfiles.py                mỗi ngày một file log, tự xóa file cũ
   storage.py                 cấu trúc thư mục đã thống nhất với nhóm AI, đọc result.json, ảnh thu nhỏ
   api.py                     API chỉ đọc cho các máy khác
   ui.py                      các màn hình: Run / History / Devices / Settings
@@ -143,7 +145,7 @@ src/aoi/
 tests/                       pytest; toàn bộ chạy ở chế độ mô phỏng (conftest.py dựng một app mô phỏng)
 ai_pc_kit/                   KHÔNG CÒN DÙNG từ 2026-12-21 (thiết kế cũ, máy AI tự hỏi việc)
 docs/                        sơ đồ quy trình, slide của nhóm phần cứng, ghi chú thảo luận (thao_luan/)
-data/                        tạo ra khi chạy: aoi.db, thumbs\, logs\aoi.log   (không đưa vào git)
+data/                        tạo ra khi chạy: aoi.db, thumbs\, logs\aoi-<ngày>.log   (không đưa vào git)
 ```
 
 Muốn làm gì thì đọc ở đâu:
@@ -178,6 +180,7 @@ CONNECTING --(PLC + camera OK)--> IDLE --(Start)--> LOOKUP --> AI_PREPARE --> SE
 - Luồng worker lặp lại vài chục ms một lần. Mỗi lần lặp, nó xử lý các lệnh UI trong hàng đợi, rồi gọi `_tick()` theo trạng thái hiện tại.
 - **Hết thời gian chờ:** `plc.start_timeout_sec` khi chờ yêu cầu chụp đầu tiên quá lâu; `plc.move_timeout_sec` khi chờ yêu cầu chụp kế tiếp quá lâu.
 - **Lỗi:** camera lỗi hoặc thiếu ảnh thì app chuyển sang `ERROR`, người vận hành phải bấm Reset. Mất kết nối PLC thì app chuyển về `CONNECTING` và tự thử lại.
+- **Bỏ qua điểm:** các điểm phải tới lần lượt, và chụp xong thì PLC vẫn phải còn ở đúng điểm đó. Nếu không, app báo lỗi ngay và không chụp nữa, nhưng vẫn báo "chụp xong" cho PLC để máy đi hết đường; sau đó bo chuyển sang `ERROR`. Bo này không bao giờ có kết quả AI.
 - Màn hình hiện **RUNNING** từ lúc bấm Start đến khi có kết quả AI; nút Stop chỉ bấm được trong lúc đó.
 - **Stop** chỉ dừng lượt chạy trong app (lượt chạy chuyển sang `ABORTED`). Nó **không** dừng chuyển động của PLC; muốn dừng máy thì dùng HMI hoặc nút dừng khẩn. App hỏi Yes/No trước, rồi gửi `stop` cho máy AI.
 - **Bo được tính là "đang chạy" cho tới khi có kết quả AI.** Lúc đó mới chạy được bo tiếp theo. Trong khi chạy, toàn bộ Settings bị khóa.
@@ -207,7 +210,8 @@ Trạng thái của từng bảng:
     {P/N}\{S/N}_2\                            kết quả lần chạy lại, rồi _3 ...
 ```
 
-- **Mã lần kiểm tra (inspection ID):** lần đầu là `{S/N}`, chạy lại cùng bo là `{S/N}_2`, `{S/N}_3`… Ở mode `scan`, máy AI cấp mã này khi trả lời lệnh `scan`, và ảnh được lưu vào thư mục của đúng lần đó. Ở mode `test`, app tự đếm. Ảnh và kết quả của các lần đã xong không bao giờ bị đụng tới. Tên file ảnh vẫn dùng S/N gốc.
+- **Mã lần kiểm tra (inspection ID):** lần đầu là `{S/N}`, chạy lại cùng bo là `{S/N}_2`, `{S/N}_3`… Ở mode `scan`, máy AI cấp mã này khi trả lời lệnh `scan`, và ảnh được lưu vào thư mục của đúng lần đó. Ở mode `test`, app tự đếm. Kết quả của các lần đã xong không bao giờ bị đụng tới. Tên file ảnh vẫn dùng S/N gốc.
+- **Chỉ giữ ảnh gốc của 5 bo gần nhất** (`keep_photos_boards` trong `config.yaml`; khoảng 730 MB mỗi bo 6 điểm). Khi bo thứ 6 có kết quả AI (OK hay NG), ảnh gốc của bo cũ nhất bị xóa vĩnh viễn, và cứ thế tiếp tục. Chỉ xóa khi `result.json` đầy đủ và cả 4 ảnh ghép đều mở được; ảnh đang bị chương trình khác giữ thì lát sau thử lại. Giữ lại: thư mục kết quả và ảnh thu nhỏ trong `data\thumbs`. Bo không có kết quả thì giữ ảnh và không tính vào số 5 bo. Không đụng tới ảnh của các bo xong trước 2026-12-22. Muốn không xóa: đặt `keep_photos_boards: all`, ví dụ khi cần gom ảnh để train AI.
 - **Lần chạy bị dừng:** chưa có kết quả nên máy AI sẽ cấp lại đúng số đó. Bấm **Stop** hoặc đóng app thì ảnh dở bị xóa vĩnh viễn ngay. Nếu dừng vì lỗi thì ảnh được giữ để tìm nguyên nhân, và chỉ bị xóa khi chạy lại đúng bo đó. Ảnh mà DB không xác nhận là của lần chạy bị dừng thì không bao giờ bị xóa: app từ chối bo và báo "already has photos".
 - **Máy AI mô phỏng:** dùng `mock_aoi_images` và `mock_done`, nằm cạnh hai thư mục trên, cách đặt tên bên trong giống hệt. Máy AI thật không thấy chúng, và có thể xóa bất cứ lúc nào (khi đó History không còn ảnh của các lần chạy này).
 - Chia sẻ cả hai thư mục cho máy AI: `images_dir` (đọc) và `results_dir` (đọc **và ghi**).
@@ -290,9 +294,11 @@ Thay đổi có hiệu lực ngay, không cần mở lại app, nhưng không đ
 4. Chạy `.venv\Scripts\python -m aoi.camtest --save-settings`.
 5. Mở lại app.
 
-Mỗi lần mở camera, log của app (`data\logs\aoi.log`) in ra phơi sáng và gain đã nạp, để bạn kiểm tra.
+Mỗi lần mở camera, log của app (`data\logs\aoi-<ngày>.log`) in ra phơi sáng và gain đã nạp, để bạn kiểm tra.
 
-**Đổi cài đặt (Auto / Manual, FOV, thời gian chờ AI):** tab Settings → **Unlock** → nhập mật khẩu admin → sửa → **Save**. Mở lại app vẫn giữ nguyên. Tab tự khóa khi bạn chuyển sang tab khác hoặc sau 5 phút không sửa gì. Lần Unlock đầu tiên sẽ yêu cầu tạo mật khẩu. Nếu quên: đóng app rồi chạy `.venv\Scripts\python -m aoi --reset-admin-password`.
+**Tìm lý do một bo bị lỗi hoặc chạy chậm:** mở `data\logs\aoi-<ngày>.log` (mỗi ngày một file). Dòng có chữ `TIMING` ghi số mili giây của từng bước tại mỗi điểm: `move` = từ lúc báo "chụp xong" tới yêu cầu chụp kế tiếp, `poll_max` = khoảng cách dài nhất giữa hai lần đọc PLC, `done_off` / `done_on` = tắt / bật M1005, `..._shot`, `..._save`, `..._thumb` = chụp, lưu file, tạo ảnh thu nhỏ; cuối bo có một dòng tổng tính bằng giây. `slow PLC` = một lệnh PLC mất hơn 0,2 s (mạng có vấn đề). File log tự xóa sau 90 ngày (chỉnh trong Settings), và khi tổng vượt 1 GB thì xóa file cũ nhất trước.
+
+**Đổi cài đặt (Auto / Manual, FOV, thời gian chờ AI, số ngày giữ log):** tab Settings → **Unlock** → nhập mật khẩu admin → sửa → **Save**. Mở lại app vẫn giữ nguyên. Tab tự khóa khi bạn chuyển sang tab khác hoặc sau 5 phút không sửa gì. Lần Unlock đầu tiên sẽ yêu cầu tạo mật khẩu. Nếu quên: đóng app rồi chạy `.venv\Scripts\python -m aoi --reset-admin-password`.
 
 **Máy khác không mở được màn hình:** mở cổng 8080 trên máy AOI (chạy PowerShell bằng quyền administrator):
 
@@ -318,6 +324,9 @@ New-NetFirewallRule -DisplayName "AOI app 8080" -Direction Inbound -Protocol TCP
 | "settings file not found" | chạy `python -m aoi.camtest --save-settings` (với Cockpit đã đóng) |
 | App kẹt ở CONNECTING | không tới được PLC: kiểm tra dây mạng, IP máy PC phải thuộc dải 192.168.125.x, hoặc công cụ khác đang chiếm kết nối SLMP duy nhất |
 | "PLC did not request the first capture" | PLC chưa về gốc, chưa ở chế độ tự động (D50=2), hoặc không nhận lệnh START |
+| "PLC is at point …, expected point …" | PLC không chờ chụp ảnh: M1005 bị tắt quá trễ. Tìm `slow PLC` trong log; máy AI không được cắm chung switch với PLC |
+| "PLC left point … while the photos were taken" | máy di chuyển trong lúc chụp: xem chương trình PLC hoặc HMI |
+| "Photos of … not deleted yet" | thiếu hoặc hỏng ảnh ghép, hoặc ảnh đang mở ở chương trình khác: app tự thử lại |
 | D1800 báo LINK TIMEOUT | heartbeat không được xóa trong 3 s: app bị treo hoặc mạng bị rớt |
 | 409 "Checkpoint requires x=…, y=…" | số ảnh x, y của PLC khác model AI: sửa FOV trong Settings (hoặc kích thước bo trên HMI) |
 | 503 "Transport folders unavailable" | sai thư mục trong `transport_paths.json` trên máy AI: phải trỏ vào `aoi_images` và `done` của máy này |

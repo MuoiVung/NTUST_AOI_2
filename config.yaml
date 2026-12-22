@@ -71,6 +71,11 @@ cameras:
 
 min_free_gb: 50           # warning on the screen when the images disk has less free space (~1.1 GB per 9-point board)
 
+# Original camera photos are kept for this many boards, the newest ones. When the next board has a complete AI result
+# (OK or NG), the photos of the oldest one are deleted for good. result.json, the 4 stitched images and the small previews
+# always stay. 0 = delete right after the result; all = never delete, e.g. to collect photos for AI training.
+keep_photos_boards: 5
+
 thumbnail_px: 360         # size of the preview images shown in the UI
 
 shopfloor:

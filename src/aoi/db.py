@@ -63,6 +63,8 @@ class Run(Base):
     simulated: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)     # "AI PC, camera"; "" = all real
     grid_x: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)           # columns / rows per side
     grid_y: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # original camera photos: None = kept for good, False = deleted when newer boards come, True = deleted
+    photos_deleted: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
 
     images: Mapped[list["Image"]] = relationship(back_populates="run", order_by="Image.id")
 
@@ -222,12 +224,10 @@ class Store:
             return len(runs)
 
     # ---------------- images ----------------
-    def add_image(self, **fields: Any) -> Image:
+    def add_images(self, rows: list[dict[str, Any]]) -> None:
+        """The photos of one point, TOP and BOTTOM: all rows or none."""
         with self.session() as s:
-            img = Image(**fields)
-            s.add(img)
-            s.flush()
-            return img
+            s.add_all([Image(**fields) for fields in rows])
 
     def list_images(self, run_id: int) -> list[Image]:
         with self.session() as s:
@@ -271,8 +271,9 @@ class Store:
 
     # ---------------- AI result ----------------
     def save_ai_result(self, run_id: int, result: str, result_dir: str, raw: dict[str, Any],
-                       labels: dict[int, str]) -> None:
-        """Board verdict + OK/NG per photo (labels: image id -> OK/NG) in one transaction; closes the run."""
+                       labels: dict[int, str], delete_photos: bool = False) -> None:
+        """Board verdict + OK/NG per photo (labels: image id -> OK/NG) in one transaction; closes the run.
+        delete_photos: the original photos may be deleted later, see next_photo_cleanup."""
         with self.session() as s:
             for img in s.scalars(select(Image).where(Image.run_id == run_id)):
                 img.result = labels.get(img.id)
@@ -283,6 +284,15 @@ class Store:
                 run.result_json = json.dumps(raw, ensure_ascii=False)
                 run.status = "DONE"
                 run.finished_at = datetime.now()
+                run.photos_deleted = False if delete_photos else None
+
+    def next_photo_cleanup(self, keep: int, after_id: int = 0) -> Optional[Run]:
+        """The oldest finished board (id > after_id) that still has its original photos and is not among the
+        newest `keep` ones."""
+        with self.session() as s:
+            runs = list(s.scalars(select(Run).where(Run.photos_deleted.is_(False), Run.status == "DONE")
+                                  .order_by(Run.id.desc()).offset(keep)))
+            return next((r for r in reversed(runs) if r.id > after_id), None)
 
     # ---------------- event log ----------------
     def log(self, message: str, level: str = "INFO", source: str = "APP", run_id: int | None = None) -> None:

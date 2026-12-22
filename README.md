@@ -76,10 +76,11 @@ scan S/N  --->  1 shopfloor lookup (P/N, PCB size)
                 4 loop for every point:            <---    "capture now" (M1000)
                     both cameras shoot IN PARALLEL
                     files saved -> rows written in DB  ---------------->  reads the photos itself
+                    PLC still at this point?
                     "capture done" (M1005)          --->    moves to next point
                 5 PLC finished -> check image count
                 6 wait for the new result          <----------------- writes done\{P/N}\{ID}\
-                7 read result.json, store OK/NG
+                7 read result.json, store OK/NG, delete the photos of old boards
                 8 result shown in Run + History
 ```
 
@@ -138,6 +139,7 @@ src/aoi/
   integrations/shopfloor.py  shopfloor HTTP lookup by S/N + simulated shopfloor
   admin.py                   admin password of the Settings screen (hash only)
   db.py                      SQLite tables (SQLAlchemy) and every query
+  logfiles.py                one log file per day, deletes the old ones
   storage.py                 folder layout agreed with the AI team, reads result.json, thumbnails
   api.py                     read-only API for other PCs
   ui.py                      operator screens: Run / History / Devices / Settings
@@ -148,7 +150,7 @@ src/aoi/
 tests/                       pytest; everything runs in simulation (conftest.py builds a sim app)
 ai_pc_kit/                   OBSOLETE since 2026-12-21 (old design where the AI PC asked us for jobs)
 docs/                        pipeline diagram, hardware-team slides, discussion notes (thao_luan/)
-data/                        created at run time: aoi.db, thumbs\, logs\aoi.log   (not in git)
+data/                        created at run time: aoi.db, thumbs\, logs\aoi-<date>.log   (not in git)
 ```
 
 Where to start reading, by task:
@@ -186,6 +188,9 @@ CONNECTING --(PLC + cameras OK)--> IDLE --(Start)--> LOOKUP --> AI_PREPARE --> S
   (no next capture request).
 - **Errors:** a camera failure or a wrong image count → `ERROR`; the operator presses Reset.
   A lost PLC connection → `CONNECTING` (automatic retry).
+- **Skipped points:** the points must come one by one, and the PLC must still be at the point after the photos were
+  taken. If not, the error is shown at once and no more photos are taken, but the app keeps confirming the points so
+  that the machine finishes its route; then the board becomes `ERROR`. It never gets an AI result.
 - The screen shows **RUNNING** from Start until the AI result; the Stop button works only then.
 - **Stop** ends the app's run (the run becomes `ABORTED`). It does **not** stop the PLC motion:
   use the HMI or E-stop. It asks Yes/No first and sends `stop` to the AI PC.
@@ -220,7 +225,13 @@ Status values:
 
 - **Inspection ID:** `{S/N}` the first time, `{S/N}_2`, `{S/N}_3`… for the same board again. In mode `scan` the AI PC gives
   it out in the answer to `scan`; the photos go to the folders of that round. In mode `test` the app counts itself.
-  Photos and results of finished rounds are never touched. Photo file names keep the plain S/N.
+  Results of finished rounds are never touched. Photo file names keep the plain S/N.
+- **Original photos are kept for the newest 5 boards** (`keep_photos_boards` in `config.yaml`; ~730 MB per 6-point board). When
+  the 6th board has its AI result (OK or NG), the photos of the oldest one are deleted for good, and so on.
+  Only when `result.json` is complete and all 4 stitched images can be read; a photo in use is tried again later. Kept:
+  the result folder and the small previews in `data\thumbs`. Boards without a result keep their photos and do not count. Boards finished
+  before 2026-12-22 are not touched. `keep_photos_boards: all` = never delete, e.g. to
+  collect photos for AI training.
 - **Stopped inspection:** it has no result, so the AI PC gives the same round again. **Stop** and closing the app delete
   its photos at once, for good. After an error they are kept to find the cause, and deleted when the same board runs again. Photos that the DB does not know as a stopped inspection are never deleted: the
   board is refused with "already has photos".
@@ -317,9 +328,15 @@ every such result is marked SIMULATED in Run and History. With a **real** PLC th
 4. Run `.venv\Scripts\python -m aoi.camtest --save-settings`.
 5. Start the app.
 
-The app log (`data\logs\aoi.log`) prints the loaded exposure and gain at every camera open.
+The app log (`data\logs\aoi-<date>.log`) prints the loaded exposure and gain at every camera open.
 
-**Change settings (Auto / Manual, FOV, AI wait time):** Settings tab → **Unlock** → admin password → change →
+**Find out why a board failed or was slow:** open `data\logs\aoi-<date>.log` (one file per day). Lines with `TIMING` give the
+milliseconds of every step of a point: `move` = from "capture done" to the next request, `poll_max` = longest gap between
+two PLC readings, `done_off` / `done_on` = clearing / setting M1005, `..._shot`, `..._save`, `..._thumb` = camera, file,
+preview; then one line per board in seconds. `slow PLC` = a PLC request took more than 0.2 s (network trouble). Files are
+deleted after 90 days (Settings), and the oldest ones first above 1 GB in total.
+
+**Change settings (Auto / Manual, FOV, AI wait time, days to keep log files):** Settings tab → **Unlock** → admin password → change →
 **Save**. They are kept after a restart. The tab locks itself when you leave it or after 5 minutes without a change. The
 first Unlock asks you to choose the password. Forgotten: close the app, then run
 `.venv\Scripts\python -m aoi --reset-admin-password`.
@@ -348,6 +365,9 @@ New-NetFirewallRule -DisplayName "AOI app 8080" -Direction Inbound -Protocol TCP
 | "settings file not found" | run `python -m aoi.camtest --save-settings` (Cockpit closed) |
 | Stuck in CONNECTING | PLC unreachable: cable, PC IP in 192.168.125.x, or another tool holds the single SLMP connection |
 | "PLC did not request the first capture" | PLC not homed, not in auto mode (D50=2), or START not accepted |
+| "PLC is at point …, expected point …" | the PLC did not wait for the photos: M1005 was cleared too late. Look for `slow PLC` in the log; the AI PC must not be on the PLC's switch |
+| "PLC left point … while the photos were taken" | the machine moved during the photos: PLC program or HMI |
+| "Photos of … not deleted yet" | a stitched image is missing or damaged, or a photo is open: the app tries again by itself |
 | D1800 shows LINK TIMEOUT | heartbeat not cleared within 3 s: the app hung or the network dropped |
 | 409 "Checkpoint requires x=…, y=…" | the PLC grid differs from the AI model: correct the FOV in Settings (or the board size on the HMI) |
 | 503 "Transport folders unavailable" | wrong folder in `transport_paths.json` on the AI PC: it must point to `aoi_images` and `done` of this PC |

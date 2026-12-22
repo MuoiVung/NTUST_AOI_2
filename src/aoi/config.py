@@ -108,6 +108,7 @@ class AppConfig:
     )
     thumbnail_px: int = 360
     min_free_gb: float = 50.0            # red disk warning on the screen below this
+    keep_photos_boards: Optional[int] = None  # original photos of the newest n boards; None = never delete
     shopfloor: ShopfloorConfig = field(default_factory=ShopfloorConfig)
     ai: AiConfig = field(default_factory=AiConfig)
     default_fov_x_mm: float = 40.0
@@ -179,6 +180,11 @@ def load_config(path: str | Path | None, sim: bool = False, real_cameras: bool =
     elif isinstance(cams, dict):  # tolerate {list: [...], thumbnail_px: ...}
         cfg.cameras = [_camera(c, base) for c in cams.get("list", [])]
     cfg.min_free_gb = float(raw.get("min_free_gb", cfg.min_free_gb))
+    keep = raw.get("keep_photos_boards", "all")
+    if keep != "all":
+        if type(keep) is not int or keep < 0:  # a typing error must not delete photos
+            raise ValueError(f"config.yaml: keep_photos_boards must be 0, 1, 2 ... or all, not {keep!r}")
+        cfg.keep_photos_boards = keep
     cfg.thumbnail_px = int(raw.get("thumbnail_px", cfg.thumbnail_px))
 
     sf = raw.get("shopfloor", {})

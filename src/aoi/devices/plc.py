@@ -12,6 +12,7 @@ The register addresses come from config.yaml (plc.registers).
 
 from __future__ import annotations
 
+import logging
 import math
 import socket
 import struct
@@ -23,6 +24,9 @@ from typing import Iterable, Protocol
 from ..config import PlcConfig, PlcRegisters
 
 DEVICE_CODES = {"D": 0xA8, "M": 0x90}
+SLOW_REQUEST_SEC = 0.2   # normally a few ms; slower ones go to the log: network trouble
+
+log = logging.getLogger("aoi.plc")
 
 
 class PlcError(RuntimeError):
@@ -92,8 +96,16 @@ class SlmpBus:
         return bytes(buf)
 
     def _request(self, command: int, subcommand: int, payload: bytes) -> bytes:
-        with self._lock:
-            return self._request_locked(command, subcommand, payload)
+        t0 = time.perf_counter()
+        try:
+            with self._lock:
+                return self._request_locked(command, subcommand, payload)
+        finally:
+            sec = time.perf_counter() - t0
+            if sec > SLOW_REQUEST_SEC:
+                device = {v: k for k, v in DEVICE_CODES.items()}.get(payload[3], "?")
+                log.warning("slow PLC %s %s%d: %.0f ms", "write" if command == 0x1401 else "read", device,
+                            int.from_bytes(payload[:3], "little"), sec * 1000)
 
     def _request_locked(self, command: int, subcommand: int, payload: bytes) -> bytes:
         if self._sock is None:
@@ -233,6 +245,8 @@ def grid_for(length_mm: float, width_mm: float, fov_x_mm: float, fov_y_mm: float
 class PlcLink:
     """PC side of the PC <-> PLC handshake. Use from ONE thread only."""
 
+    first_point = 0  # point_index of the first point of a board
+
     def __init__(self, bus: RegisterBus, cfg: PlcConfig):
         self.bus = bus
         self.cfg = cfg
@@ -324,6 +338,7 @@ class ExcelPlcLink(PlcLink):
     """
 
     START_PULSE_SEC = 0.3
+    first_point = 1
 
     def __init__(self, bus: RegisterBus, cfg: PlcConfig):
         super().__init__(bus, cfg)

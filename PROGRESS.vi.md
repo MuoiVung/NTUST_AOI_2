@@ -45,7 +45,7 @@ Ký hiệu: ✅ xong và đã thử · 🟡 xong, cần thử hoặc chỉnh th�
 | Model AI thật | 🟡 | nằm trên máy AI (nhóm AI) |
 | Thử thêm với máy AI thật | 🟡 | còn phải thử: chạy lại cùng S/N, Stop / đóng app khi đang chạy, P/N khác |
 | File kết quả AI / định dạng `result.json` | ✅ | theo mẫu của nhóm AI |
-| Test tự động | ✅ | `pytest`: 53 test, qua hết, toàn bộ chạy mô phỏng |
+| Test tự động | ✅ | `pytest`: 66 test, qua hết, toàn bộ chạy mô phỏng |
 | Chép ảnh sang NAS/server, thay đổi DB trước khi chạy sản xuất | ⏳ | mới thảo luận (`docs/thao_luan/02`, `03`) |
 | Đóng gói thành một file .exe | ⏳ | không bắt buộc |
 
@@ -124,6 +124,13 @@ Ký hiệu: ✅ xong và đã thử · 🟡 xong, cần thử hoặc chỉnh th�
 - Mỗi lần kiểm tra lưu thêm những phần nào được mô phỏng, và lưới x, y. Sắp đầy ổ đĩa thì có cảnh báo.
 - Hỏi Yes/No khi bấm Stop hoặc đóng app lúc AI chưa xong; đóng app thì gửi `stop`.
 - Đã bỏ API cũ kiểu "máy AI tự hỏi việc"; `ai_pc_kit/` không còn dùng.
+
+### 3.8 2026-12-22 – chụp an toàn hơn, file log, tiết kiệm ổ đĩa
+
+- PLC bỏ qua điểm, hoặc máy di chuyển trong lúc chụp, thì app phát hiện và báo ngay; máy vẫn đi hết đường và bo đó không có kết quả AI.
+- Mỗi ngày một file log, ghi thời gian từng bước; số ngày giữ log chỉnh trong Settings (90).
+- Chỉ giữ ảnh gốc của 5 bo gần nhất; kết quả, ảnh ghép và ảnh thu nhỏ luôn được giữ.
+- Bo thật đầu tiên với bản mới ngày 2026-12-22 (3x2, NG, không báo lỗi nhầm); phần giữ 5 bo mới test ở chế độ mô phỏng.
 
 ---
 

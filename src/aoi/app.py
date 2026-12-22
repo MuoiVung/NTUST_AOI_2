@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, replace
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
 from nicegui import app
 
-from . import simulation
+from . import logfiles, simulation
 from .admin import Admin
 from .api import register_api
 from .config import AppConfig, PlcRegisters
-from .core.workflow import SETTING_FOV_X, SETTING_FOV_Y, Workflow
+from .core.workflow import SETTING_FOV_X, SETTING_FOV_Y, SETTING_LOG_DAYS, Workflow
 from .db import Store
 from .devices.camera import make_camera
 from .devices.plc import MemoryBus, SlmpBus, make_plc_link
@@ -35,6 +34,7 @@ class Context:
     images: ImageStore
     workflow: Workflow
     admin: Admin
+    logs: logfiles.DailyLog
     sim_plc: SimPlc
     devices: dict[str, tuple[Any, Any]]   # part -> (real, simulated)
     mode: str = "auto"                    # auto | manual
@@ -55,21 +55,12 @@ class Context:
         return True
 
 
-def setup_logging(cfg: AppConfig) -> None:
-    log_dir = cfg.data_dir / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    handler = RotatingFileHandler(log_dir / "aoi.log", maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    root = logging.getLogger()
-    root.setLevel(logging.INFO)
-    root.addHandler(handler)
-
-
 def build(cfg: AppConfig, with_sim_ai: bool = True) -> Context:
     """with_sim_ai=False (--no-sim-ai): simulated machine, real AI PC."""
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
-    setup_logging(cfg)
+    logs = logfiles.setup(cfg.data_dir / "logs")
     store = Store(cfg.db_path)
+    logs.set_keep_days(store.get_float(SETTING_LOG_DAYS, logfiles.DEFAULT_KEEP_DAYS))
     if store.get_setting(SETTING_FOV_X) is None:
         store.set_setting(SETTING_FOV_X, cfg.default_fov_x_mm)
         store.set_setting(SETTING_FOV_Y, cfg.default_fov_y_mm)
@@ -106,7 +97,7 @@ def build(cfg: AppConfig, with_sim_ai: bool = True) -> Context:
 
     workflow = Workflow(cfg, store, pick("plc"), pick("camera"), pick("shopfloor"), images, pick("ai"),
                         simulated=simulated)
-    return Context(cfg, store, images, workflow, Admin(store), sim_plc, devices, mode, fixed, cfg.sim)
+    return Context(cfg, store, images, workflow, Admin(store), logs, sim_plc, devices, mode, fixed, cfg.sim)
 
 
 def install(ctx: Context) -> None:

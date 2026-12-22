@@ -15,17 +15,19 @@ Pipeline (see docs/pipeline.png):
        it answers with the inspection ID ({S/N}, same board again {S/N}_2 ...); wait until it reports
        this ID as active (mode test: no scan, the app counts the rounds itself)
   6    send S/N (+ sizes) to the PLC, raise START
-  7-11 loop: PLC capture request -> both cameras -> save + DB -> capture done
+  7-11 loop: PLC capture request -> both cameras -> save + DB -> still at this point? -> capture done
+       (a skipped point spoils the board: ERROR, but only after the machine has finished its route)
        (the AI PC reads the photos from the shared folder by itself)
   12   PLC home, ALL_DONE
   13   check image count
   14-15 wait for the result.json the AI PC writes into results_dir\{P/N}\{inspection ID}
-  16   verdict -> DB -> shown in UI
+  16   verdict -> DB -> shown in UI; the original photos of old boards are deleted (config: keep_photos_boards)
 A run stays active until its result is there: only then the next board can start.
 """
 
 from __future__ import annotations
 
+import logging
 import queue
 from concurrent.futures import ThreadPoolExecutor
 import threading
@@ -37,7 +39,7 @@ from enum import Enum
 from typing import Any, Callable, Optional
 
 from ..config import AppConfig
-from ..db import Store
+from ..db import Run, Store
 from ..devices.camera import Camera
 from ..devices.plc import (
     STATUS_ALL_DONE,
@@ -45,6 +47,7 @@ from ..devices.plc import (
     STATUS_IDLE,
     PlcError,
     PlcLink,
+    PlcStatus,
 )
 from ..integrations.ai_pc import BARCODE_MODES, AiPc, AiPcError
 from ..integrations.shopfloor import ProductInfo, Shopfloor, ShopfloorError
@@ -83,12 +86,21 @@ STATE_TEXT = {
 SETTING_FOV_X = "fov_x_mm"
 SETTING_FOV_Y = "fov_y_mm"
 SETTING_AI_TIMEOUT = "ai_result_timeout_sec"
+SETTING_LOG_DAYS = "log_keep_days"
 SETTING_FOV_TO_PLC = "fov_to_plc"   # "1" once an admin has saved the FOV: from then on it is kept in the PLC
 
 AI_POLL_SEC = 0.4          # status / result polling by the worker thread
 AI_MONITOR_SEC = 3.0       # AI PC chip in the header (own thread)
 AI_IDLE_GRACE_SEC = 5.0    # AI PC idle without a result for this long = the inspection was lost
 AI_SHUTDOWN_STOP_SEC = 3.0
+PHOTO_CLEANUP_SEC = 5.0    # retry photos that could not be deleted (one board at a time, only while idle)
+RECHECK_SEC = 0.1          # an unexpected point number is read twice before the board is given up
+
+log = logging.getLogger("aoi.workflow")
+
+
+def _ms(since: float) -> float:
+    return (time.perf_counter() - since) * 1000
 
 
 @dataclass
@@ -179,6 +191,12 @@ class Workflow:
         self.current_point: Optional[tuple[int, int]] = None
         self.last_point_index: Optional[int] = None
         self.capture_done_raised = False
+        self.point_error = ""           # why the photos of this board cannot be used, see _spoil_board
+        self._timing: dict[str, float] = {}         # ms, collected for the next point's log line
+        self._ack_at = self._poll_at = 0.0          # perf_counter
+        self._marks: dict[str, float] = {}          # board milestones, perf_counter
+        self._cleanup_at, self._cleanup_id = 0.0, 0
+        self._cleanup_warned: set[int] = set()
         self.wait_since = 0.0
         self.next_connect_at = 0.0
         self.connect_attempts = 0
@@ -293,6 +311,8 @@ class Workflow:
         stamp = datetime.now().strftime("%H:%M:%S")
         with self._lock:
             self.events.append(f"{stamp} [{level}] {text}")
+        log.log({"WARN": logging.WARNING, "ERROR": logging.ERROR}.get(level, logging.INFO), "%s%s",
+                f"run {self.run_id}: " if self.run_id is not None else "", text)
         try:
             self.store.log(text, level=level, source="WORKFLOW", run_id=self.run_id)
         except Exception:
@@ -374,8 +394,11 @@ class Workflow:
             if not plc.connected:
                 continue
             try:
+                before = self.plc_link_status
                 self.plc_link_status = plc.heartbeat()
                 self.last_heartbeat = self.clock()
+                if self.plc_link_status == 2 and before != 2:  # normal heartbeats are not logged
+                    log.warning("PLC reports a heartbeat timeout (link status 2)")
             except Exception as exc:
                 if plc is self.plc and plc.connected:  # else closed on purpose (_swap_devices)
                     self._hb_error = exc
@@ -400,6 +423,8 @@ class Workflow:
                     self.plc.set_capture_done(False)
                 self._stop_ai()
                 self._abort_run()
+                with self._lock:
+                    self.error = ""
                 self._set(State.IDLE)
             elif cmd == "devices":
                 if self.run_id is not None:
@@ -455,6 +480,9 @@ class Workflow:
             self._tick_wait_plc()
         elif self.state == State.CAPTURING:
             self._tick_capturing()
+        elif self.state == State.IDLE and self.clock() >= self._cleanup_at:
+            self._cleanup_at = self.clock() + PHOTO_CLEANUP_SEC
+            self._photo_cleanup()
 
     def _tick_connecting(self) -> None:
         if self.clock() < self.next_connect_at:
@@ -551,6 +579,8 @@ class Workflow:
             self.error = ""
         self.last_point_index = None
         self.capture_done_raised = False
+        self.point_error = ""
+        self._marks = {"start": time.perf_counter()}
         self._event(f"Run {run_code}: {info.length_mm}x{info.width_mm} mm, FOV {fov_x}x{fov_y} mm"
                     + (" (manual)" if manual else f", M_NO {info.m_no}") + f" -> {folder}")
 
@@ -763,10 +793,44 @@ class Workflow:
             self._fail(f"{name}: incomplete result (board_label {verdict!r}, {len(patches)} of {len(keys)} photos)")
             return
         self.store.save_ai_result(run_id, verdict, name, data,
-                                  {i: patches[k] for i, k in keys.items()})
+                                  {i: patches[k] for i, k in keys.items()},
+                                  delete_photos=self.cfg.keep_photos_boards is not None)
         self._event(f"AI result: {verdict} ({name})")
+        m = self._marks
+        if {"start", "plc", "captured"} <= m.keys():
+            log.info("TIMING run %s board, seconds: ai_ready=%.1f capture=%.1f ai_result=%.1f", run_id,
+                     m["plc"] - m["start"], m["captured"] - m["plc"], time.perf_counter() - m["captured"])
+        self._cleanup_id = 0
+        self._photo_cleanup()
         self._end_run()
         self._set(State.IDLE)
+
+    def _photo_cleanup(self) -> None:
+        """Original photos of all but the newest boards: one board per call, after every result and while idle
+        (photos that were in use, or a smaller number in config.yaml)."""
+        if self.cfg.keep_photos_boards is None:
+            return
+        run = self.store.next_photo_cleanup(self.cfg.keep_photos_boards, self._cleanup_id)
+        self._cleanup_id = run.id if run is not None else 0
+        if run is not None:
+            self._delete_photos(run)
+
+    def _delete_photos(self, run: Run) -> None:
+        """Delete the original photos of a board, for good. Only when its result and all 4 stitched images are there
+        and readable; only files of this run. Never raises: a finished board must not become an error."""
+        try:
+            missing = self.images.missing_mosaics(run.result_dir or "")
+            photos = self.store.current_images(run.id)  # without files that a later run has overwritten
+            if missing:
+                raise OSError(f"stitched image missing or damaged: {', '.join(missing)}")
+            self.images.delete_photos([i.rel_path for i in photos])
+            self.store.update_run(run.id, photos_deleted=True)
+        except Exception as exc:
+            if run.id not in self._cleanup_warned:
+                self._cleanup_warned.add(run.id)
+                self._event(f"Photos of {run.run_code} not deleted yet: {exc}", "WARN")
+            return
+        self._event(f"{len(photos)} original photos of {run.run_code} deleted (result and stitched images are complete)")
 
     # -------------------------------------------------------------- PLC + cameras
     def _start_plc(self) -> None:
@@ -778,6 +842,8 @@ class Workflow:
             self._event(f"S/N {sn!r} does not fit the PLC register - PLC receives 0", "WARN")
         self.plc.send_job(sn_numeric, length_mm, width_mm, fov_x, fov_y)
         self.wait_since = self.clock()
+        self._marks["plc"] = self._ack_at = self._poll_at = time.perf_counter()
+        self._timing = {}
         self._set(State.WAIT_PLC)
 
     def _tick_wait_plc(self) -> None:
@@ -797,29 +863,70 @@ class Workflow:
 
     def _tick_capturing(self, st=None) -> None:  # noqa: ANN001
         st = st or self.plc.read_status()
+        self._timing["poll_max"] = max(self._timing.get("poll_max", 0.0), _ms(self._poll_at))
+        self._poll_at = time.perf_counter()
+        new_point = st.status == STATUS_CAPTURE_REQUEST and st.point_index != self.last_point_index
 
-        # PLC moved on: drop our capture-done flag (in case the PLC does not clear it)
-        if self.capture_done_raised and st.status != STATUS_CAPTURE_REQUEST:
+        # PLC moved on: drop our capture-done flag (the real PLC does not clear it). Also when it is already at the
+        # next point, or that point would not wait for its photos.
+        if self.capture_done_raised and (new_point or st.status != STATUS_CAPTURE_REQUEST):
+            t0 = time.perf_counter()
             self.plc.set_capture_done(False)
             self.capture_done_raised = False
+            self._timing["done_off"] = _ms(t0)
 
-        if st.status == STATUS_CAPTURE_REQUEST and st.point_index != self.last_point_index:
-            self._capture_point(st.point_index, st.row, st.col)
+        if new_point:
+            self._new_point(st)
             self.wait_since = self.clock()
         elif st.status == STATUS_ALL_DONE:
             self._finish_run()
         elif self.clock() - self.wait_since > self.cfg.plc.move_timeout_sec:
-            self._fail(f"No capture request from PLC for {self.cfg.plc.move_timeout_sec:.0f} s")
+            self._fail(self.point_error or f"No capture request from PLC for {self.cfg.plc.move_timeout_sec:.0f} s")
+
+    def _new_point(self, st: PlcStatus) -> None:
+        """The points must come one by one. A gap means that the PLC did not wait for the photos."""
+        expected = self.plc.first_point if self.last_point_index is None else self.last_point_index + 1
+        if not self.point_error and st.point_index != expected:
+            time.sleep(RECHECK_SEC)
+            st = self.plc.read_status()
+            if st.status != STATUS_CAPTURE_REQUEST or st.point_index == self.last_point_index:
+                return  # was only a wrong reading; the next poll decides
+            if st.point_index != expected:
+                no = 1 - self.plc.first_point  # shown from 1
+                self._spoil_board(f"PLC is at point {st.point_index + no}, expected point {expected + no}: "
+                                  "it did not wait for the photos")
+        if self.point_error:
+            self._pass_point(st.point_index)
+        else:
+            self._capture_point(st.point_index, st.row, st.col)
+
+    def _spoil_board(self, reason: str) -> None:
+        """The photos cannot be trusted: tell the operator now and take no more. The machine still gets its signals:
+        stopped here it would wait for M1005 in the middle of the board. ERROR comes when it has finished."""
+        self.point_error = reason
+        self._event(f"{reason}. No more photos of this board; the machine finishes its route", "ERROR")
+        with self._lock:
+            self.error = reason
+
+    def _pass_point(self, index: int) -> None:
+        self.plc.set_capture_done(True)
+        self.capture_done_raised = True
+        self.last_point_index = index
 
     def _capture_point(self, index: int, row: int, col: int) -> None:
         """Steps 8-10: both cameras in parallel -> files saved -> DB -> capture done (M1005) to PLC."""
+        begin = time.perf_counter()
+        times = {"move": (begin - self._ack_at) * 1000, **self._timing}
+        self._timing = {}
         with self._lock:
             self.current_point = (row, col)
         # 1. all cameras at the same time (one short-lived thread each): trigger, save file, thumbnail
-        def shoot(cam: Camera) -> tuple[str, str, int, int]:
+        def shoot(cam: Camera) -> tuple[str, str, int, int, dict[str, float]]:
             rel = self.images.image_rel_path(self.run_folder, self.run_sn, cam.side, row, col, self.round_no)
             w, h = cam.capture(self.images.abs_image(rel))
-            return rel, self.images.make_thumbnail(rel), w, h
+            t0 = time.perf_counter()
+            thumb = self.images.make_thumbnail(rel)
+            return rel, thumb, w, h, {**getattr(cam, "timing", {}), "thumb": _ms(t0)}
 
         futures = {cam: self._shooter.submit(shoot, cam) for cam in self.cameras}
         shots = {}
@@ -831,14 +938,30 @@ class Workflow:
                     other.cancel()
                 self._fail(f"Camera {cam.id} failed at r{row}c{col}: {exc}")
                 return
-        # 2. every picture is on disk -> write them to the DB
-        for cam, (rel, thumb, w, h) in shots.items():
-            self.store.add_image(run_id=self.run_id, side=cam.side, point_index=index, row=row, col=col,
-                                 rel_path=rel, thumb_rel_path=thumb, width=w, height=h)
-        # 3. only now tell the PLC it may move on (M1005)
+        # 2. every picture is on disk -> write them to the DB, all or none
+        t0 = time.perf_counter()
+        self.store.add_images([dict(run_id=self.run_id, side=cam.side, point_index=index, row=row, col=col,
+                                    rel_path=rel, thumb_rel_path=thumb, width=w, height=h)
+                               for cam, (rel, thumb, w, h, _) in shots.items()])
+        times["db"] = _ms(t0)
+        # 3. was the machine still at this point? Else the photos can be blurred or of another place
+        t0 = time.perf_counter()
+        st = self.plc.read_status()
+        times["check"] = _ms(t0)
+        self.last_point_index = index
+        if st.status != STATUS_CAPTURE_REQUEST or st.point_index != index:
+            self._spoil_board(f"PLC left point {index + 1 - self.plc.first_point} while the photos were taken")
+            return
+        # 4. only now tell the PLC it may move on (M1005)
+        t0 = time.perf_counter()
         self.plc.set_capture_done(True)
         self.capture_done_raised = True
-        self.last_point_index = index
+        times["done_on"] = _ms(t0)
+        self._ack_at = self._poll_at = time.perf_counter()
+        for cam, shot in shots.items():
+            times |= {f"{cam.side}_{k}": v for k, v in shot[4].items()}
+        log.info("TIMING run %s point %d/%d r%dc%d, ms: %s total=%.0f", self.run_id, self.points_done + 1,
+                 self.points_total, row + 1, col + 1, " ".join(f"{k}={v:.0f}" for k, v in times.items()), _ms(begin))
         with self._lock:
             self.points_done += 1
             self.message = f"{self.points_done}/{self.points_total}"
@@ -850,12 +973,17 @@ class Workflow:
         self.plc.set_capture_done(False)
         run_id = self.run_id
         assert run_id is not None
+        if self.point_error:
+            self._fail(self.point_error)
+            return
         expected = self.points_total * len(self.cameras)
         found = self.store.count_images(run_id)
         if found != expected:
-            self._fail(f"Image count mismatch: {found} saved, {expected} expected")
+            self._fail(f"Image count mismatch: {found} saved, {expected} expected "
+                       f"(PLC finished after point {self.points_done} of {self.points_total})")
             return
         self.store.update_run(run_id, status="AI_PENDING")
+        self._marks["captured"] = time.perf_counter()
         self._event(f"Capture complete ({found} images)")
         self.ai_idle_since = None
         self._ai_go("result")

@@ -254,6 +254,7 @@ class IdsCamera:
         if not self._running:
             raise CameraError(f"{self.id} not open")
         ids_peak, _, _ = _ids()
+        t0 = time.perf_counter()
         try:
             self._drop_old_frames()
             self._nodes.FindNode("TriggerSoftware").Execute()
@@ -273,6 +274,7 @@ class IdsCamera:
             self._running = False  # make the workflow re-open the camera
             raise CameraError(f"{self.id}: capture failed: {exc}") from exc
 
+        t1 = time.perf_counter()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = temp_path(path)
         suffix = path.suffix.lower()
@@ -282,6 +284,7 @@ class IdsCamera:
             from PIL import Image
             Image.fromarray(img.to_numpy_array()).save(tmp, quality=95)
         publish(tmp, path)  # the AI PC never sees a half-written file
+        self.timing = {"shot": (t1 - t0) * 1000, "save": (time.perf_counter() - t1) * 1000}
         return img.width, img.height
 
     def _drop_old_frames(self) -> None:

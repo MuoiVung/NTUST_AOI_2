@@ -95,5 +95,5 @@ def register_api(app, cfg: AppConfig, store: Store, images: ImageStore, workflow
             raise HTTPException(410, "photo replaced by a later inspection of this board")
         path = images.abs_image(img.rel_path)
         if not path.exists():
-            raise HTTPException(410, "image file missing on disk")
+            raise HTTPException(410, "original photo deleted (older board, or by hand)")
         return FileResponse(path, filename=path.name)

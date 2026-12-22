@@ -45,6 +45,7 @@ def publish(tmp: Path, path: Path, wait_sec: float = 3.0) -> None:
 class Camera(Protocol):
     id: str
     side: str
+    # optional: timing = {"shot": ms, "save": ms} of the last capture, for the log
 
     def open(self) -> None: ...
     def close(self) -> None: ...
@@ -81,6 +82,7 @@ class SimCamera:
         if not self._open:
             raise CameraError(f"{self.id} not open")
         self.counter += 1
+        t0 = time.perf_counter()
         rng = random.Random(f"{self.id}-{path.name}")
         if self.mock_images:
             img = self._crop_mock(rng)
@@ -88,8 +90,10 @@ class SimCamera:
             img = self._synthetic(rng)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = temp_path(path)
+        t1 = time.perf_counter()
         img.save(tmp, quality=90)
         publish(tmp, path)
+        self.timing = {"shot": (t1 - t0) * 1000, "save": (time.perf_counter() - t1) * 1000}
         return img.size
 
     def _crop_mock(self, rng: random.Random) -> Image.Image:

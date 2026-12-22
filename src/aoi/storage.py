@@ -110,6 +110,28 @@ class ImageStore:
                 pass
         return len(photos)
 
+    def delete_photos(self, rels: list[str]) -> None:
+        """Delete exactly these photos, then their folders if nothing else is in them. OSError = file in use."""
+        files = [self.abs_image(r) for r in rels]
+        for f in files:
+            f.unlink(missing_ok=True)
+        for d in {f.parent for f in files}:
+            try:
+                d.rmdir()
+            except OSError:  # other files in it, already gone or open in Explorer
+                pass
+
+    def missing_mosaics(self, result_dir: str) -> list[str]:
+        """Stitched images of the AI PC that are missing or cannot be read completely; [] = all 4 are good."""
+        rels, bad = self.mosaics_rel(result_dir), []
+        for key in MOSAICS:
+            try:
+                with Image.open(self.abs_result(rels[key])) as img:
+                    img.load()
+            except (KeyError, OSError, SyntaxError, ValueError):
+                bad.append(key)
+        return bad
+
     def has_result(self, result_dir: str) -> bool:
         return (self.abs_result(result_dir) / RESULT_JSON).exists()
 

@@ -18,10 +18,12 @@ from .core.workflow import (
     SETTING_AI_TIMEOUT,
     SETTING_FOV_X,
     SETTING_FOV_Y,
+    SETTING_LOG_DAYS,
     StartRequest,
     State,
 )
 from .db import Image, Run
+from .logfiles import DEFAULT_KEEP_DAYS
 from .simulation import fov_goes_to_plc, names
 from .storage import MOCK, ImageStore
 
@@ -59,8 +61,9 @@ IMAGE_AREA = "h-[calc(100vh-330px)] min-h-[360px]"   # fixed-height F / B panels
 VIEWS = {"photos": "Camera photos", "binary_overlay": "AI: defects marked", "original": "AI: stitched"}
 
 
-def open_image_dialog(img: Image, rotate: int = 0) -> None:
-    """One camera photo in full size, with its OK / NG. Turned like in the grid; Download gives the original file."""
+def open_image_dialog(img: Image, rotate: int = 0, deleted: bool = False) -> None:
+    """One camera photo in full size, with its OK / NG. Turned like in the grid; Download gives the original file.
+    deleted: the original is gone (board finished), only the small preview is left."""
     with ui.dialog() as dialog, ui.card().classes("w-[90vw] max-w-none"):
         with ui.row().classes("w-full items-center"):
             ui.label(f"{SIDE_LABEL.get(img.side, img.side)}  r{img.row + 1}c{img.col + 1}  -  "
@@ -68,11 +71,15 @@ def open_image_dialog(img: Image, rotate: int = 0) -> None:
             if img.result:
                 ui.badge(img.result, color=RESULT_COLOR.get(img.result, "grey")).classes("text-base")
             ui.space()
-            ui.button("Download", icon="download",
-                      on_click=lambda: ui.navigate.to(f"/api/images/{img.id}/file", new_tab=True)).props("flat")
+            if deleted:
+                ui.label("Small preview only: the original photo of this older board was deleted") \
+                    .classes("text-orange-600 text-sm")
+            else:
+                ui.button("Download", icon="download",
+                          on_click=lambda: ui.navigate.to(f"/api/images/{img.id}/file", new_tab=True)).props("flat")
             ui.button(icon="close", on_click=dialog.close).props("flat round")
         px = "min(86vw, calc(100vh - 150px))"   # square: a turned picture must not cover the buttons above
-        ui.image(image_url(img)).props("no-transition fit=contain").classes("self-center shrink-0") \
+        ui.image(thumb_url(img) if deleted else image_url(img)).props("no-transition fit=contain").classes("self-center shrink-0") \
             .style(f"width:{px};height:{px};transform:rotate({rotate}deg)")
     dialog.open()
 
@@ -134,7 +141,7 @@ def image_grid(images: list[Image], run: Run, cam: CameraConfig, with_title: boo
                 border = {"NG": "border-4 border-red-600", "OK": "border-2 border-green-500"}.get(
                     img.result or "", "border border-gray-300")
                 with ui.element("div").classes(f"relative cursor-pointer rounded overflow-hidden bg-black {border}") \
-                        .style(tile).on("click", lambda _e, im=img: open_image_dialog(im, cam.view_rotate)):
+                        .style(tile).on("click", lambda _e, im=img: open_image_dialog(im, cam.view_rotate, bool(run.photos_deleted))):
                     ui.image(thumb_url(img)).props("no-transition no-spinner fit=contain").classes("w-full h-full") \
                         .style(f"transform:rotate({cam.view_rotate}deg)")
                     ui.label(f"r{r + 1}c{c + 1}").classes("absolute top-0 left-0 bg-black/60 text-white text-xs px-1")
@@ -404,6 +411,7 @@ def register_ui(ctx: Context) -> None:
                     for part, switch in sim_switches.items():
                         switch.value = part in wf.simulated
                     ai_wait.value = wf.ai_result_timeout
+                    log_days.value = store.get_float(SETTING_LOG_DAYS, DEFAULT_KEEP_DAYS)
 
                 def lock_settings() -> None:
                     if unlocked["until"]:
@@ -479,11 +487,16 @@ def register_ui(ctx: Context) -> None:
                     if not ai_wait.value or ai_wait.value < 10:
                         ui.notify("AI wait time: at least 10 s", type="warning")
                         return
+                    if not log_days.value or not 1 <= log_days.value <= 3650 or log_days.value != int(log_days.value):
+                        ui.notify("Log files: a whole number of days, 1 to 3650", type="warning")
+                        return
                     old = {SETTING_FOV_X: store.get_float(SETTING_FOV_X, cfg.default_fov_x_mm),
                            SETTING_FOV_Y: store.get_float(SETTING_FOV_Y, cfg.default_fov_y_mm),
-                           SETTING_AI_TIMEOUT: wf.ai_result_timeout}
+                           SETTING_AI_TIMEOUT: wf.ai_result_timeout,
+                           SETTING_LOG_DAYS: store.get_float(SETTING_LOG_DAYS, DEFAULT_KEEP_DAYS)}
                     new = {SETTING_FOV_X: float(fov.value), SETTING_FOV_Y: float(fov.value),
-                           SETTING_AI_TIMEOUT: float(ai_wait.value)}
+                           SETTING_AI_TIMEOUT: float(ai_wait.value),
+                           SETTING_LOG_DAYS: float(log_days.value)}
                     chosen = frozenset(part for part, switch in sim_switches.items() if switch.value)
                     sims_before, plc_fov = wf.simulated, wf.snapshot().plc_fov
                     before = f"{ctx.mode} [{names(wf.simulated)}]"
@@ -494,6 +507,7 @@ def register_ui(ctx: Context) -> None:
                         store.set_setting(key, value)
                         if old[key] != value:
                             store.log(f"Settings: {key} {old[key]} -> {value}", source="SETTINGS")
+                    ctx.logs.set_keep_days(new[SETTING_LOG_DAYS])
                     after = f"{ctx.mode} [{names(chosen if ctx.mode == 'manual' else ())}]"
                     if after != before:
                         store.log(f"Settings: mode {before} -> {after}", source="SETTINGS")
@@ -535,6 +549,9 @@ def register_ui(ctx: Context) -> None:
                     ui.label("AI PC").classes("font-bold mt-2")
                     ai_wait = ui.number("Max wait for the AI result (s)", min=10, max=3600, step=10, format="%.0f",
                                         on_change=touch).classes("w-60")
+                    ui.label("Log files").classes("font-bold mt-2")
+                    log_days = ui.number("Delete log files after (days)", min=1, max=3650, step=1, format="%.0f",
+                                         on_change=touch).classes("w-60")
                     save_btn = ui.button("Save", icon="save", on_click=save_settings)
                     show_saved()
                 with ui.card().classes("w-[36rem] mt-4"):
@@ -545,6 +562,8 @@ def register_ui(ctx: Context) -> None:
                         ("Shopfloor", cfg.shopfloor.url),
                         ("AI PC", cfg.ai.base_url), ("Images folder", str(cfg.images_dir)),
                         ("AI results folder", str(cfg.results_dir)),
+                        ("Original photos", "never deleted" if cfg.keep_photos_boards is None else f"kept for the newest {cfg.keep_photos_boards} boards"),
+                        ("Log files", str(ctx.logs.folder)),
                         ("Simulated AI folders", f"{ctx.images.mock_images_dir.name}, {ctx.images.mock_results_dir.name}"
                          f"  (in {ctx.images.mock_results_dir.parent})"),
                         ("Web / API port", str(cfg.ui.port)),
@@ -616,7 +635,7 @@ def register_ui(ctx: Context) -> None:
             if unlocked["until"] and not is_unlocked():
                 lock_settings()
             admin = is_unlocked()
-            for control in (fov, ai_wait, save_btn):
+            for control in (fov, ai_wait, log_days, save_btn):
                 control.set_enabled(admin and not s.running)
             mode.set_enabled(admin and not s.running and not ctx.fixed_mode)
             for part, switch in sim_switches.items():
@@ -671,7 +690,7 @@ def register_ui(ctx: Context) -> None:
                 return
             n_images = store.count_images(run_id)
             views = tuple(p["view"].value for p in panels.values())
-            key = (run_id, n_images, run.status, run.result, views)
+            key = (run_id, n_images, run.status, run.result, run.photos_deleted, views)
             if key == view["key"]:
                 return
             view["key"] = key
